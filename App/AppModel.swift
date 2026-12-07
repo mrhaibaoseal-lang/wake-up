@@ -311,12 +311,25 @@ final class AppModel {
             if canUnlock(with: other) { chosen = other }
         }
         unlockError = nil
-        if state.phase.missionPending { startScanBuffer() }
+        if state.phase.missionPending {
+            if isBeforeAlarm {
+                // 還沒到響鈴時間：只開相機／NFC，不動已排好的鬧鐘（避免誤按就提前開始響）
+                Log.write("📷 鬧鐘還沒到，掃描不影響排程")
+            } else {
+                startScanBuffer()
+            }
+        }
         Log.write("🔓 開始解鎖：\(chosen == .qr ? "QR" : "NFC")")
         switch chosen {
         case .qr: showQRScanner = true
         case .nfc: startScan()
         }
+    }
+
+    /// 離預定響鈴還超過緩衝秒數：這時候掃描是提前解除，不該重排鬧鐘
+    private var isBeforeAlarm: Bool {
+        guard let date = state.alarmDate else { return false }
+        return date.timeIntervalSinceNow > TimeInterval(state.bufferSeconds)
     }
 
     /// 掃描一打開就先取消全部、緩衝 bufferSeconds，免得響鈴畫面蓋住相機
@@ -333,7 +346,12 @@ final class AppModel {
     /// 關掉相機（或 NFC 失敗）卻沒驗證成功 → 幾秒後恢復響鈴
     func scannerDismissed() {
         let latest = Store.load()
-        guard latest.phase.missionPending else { return }
+        // 只有響鈴後開過緩衝（phase == .buffer）才需要恢復響鈴；
+        // 時間到之前的掃描沒動過排程，原本的鬧鐘照常會響
+        guard latest.phase == .buffer else {
+            if latest.phase == .armed { Log.write("📷 提前掃描沒成功，鬧鐘維持原本時間") }
+            return
+        }
         state = Store.update { $0.phase = .armed }
         Log.write("📷 關掉掃描但沒成功 → \(latest.rearmSeconds)s 後恢復響鈴")
         Task {
