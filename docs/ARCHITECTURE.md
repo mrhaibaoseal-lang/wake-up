@@ -68,11 +68,23 @@ idle ──上膛──▶ armed ──打開掃描──▶ buffer ──掃到
 | `App/KeepAlive.swift` | 音訊引擎：無聲保活、警報聲播放、中斷恢復 |
 | `App/QRSupport.swift` | 產生 QR 圖片、VisionKit 掃描器、QR 顯示頁 |
 | `App/NFCScanner.swift` | 讀 NFC 標籤 UID |
+| `App/Morning.swift` | 早晨階段：`LocationService`（背景定位）、`AltitudeService`（氣壓計）、`HomeCheck`（在家／樓下／不在家／不確定）、`MorningController`（每 2 秒 `tick`：清醒確認、出門時間、離家結束、響鈴前確認在家、通知排程） |
+| `App/MorningView.swift` | 主畫面早晨卡片（2 位數輸入、出門時間、晚點出門）、「起床到出門」設定頁 |
 | `App/TerminationGuard.swift` | App 被滑掉時的備援（實測效果有限）、通知連發 |
 | `App/Sounds/wake_alarm.wav` | 程式合成的刺耳警報音（AlarmKit 與 App 警報聲共用） |
 | `App/Assets.xcassets` | App 圖示 |
 | `Shared/OpenAppIntent.swift` | `OpenWakeAppIntent`：只打開 App（控制中心按鈕用，App 與 Widget 都編進去） |
 | `Widget/WakeWidgets.swift` | 小工具 `StatusWidget`（黑／橘，未上膛／已上膛／響鈴中／今天起床了；小、中、鎖屏三種）、AlarmKit 即時動態與動態島、控制中心按鈕 `WakeControl` |
+
+## 早晨階段（掃碼後到出門）
+
+存在 `PoCState.morning`（`MorningSession`）。phase 平常是 `verified`；要全力響時改成 `armed`（`morning.ringing = true`），沿用整套響鈴、刷新、掃碼流程，掃到碼後 `finishMorningRing` 回到 `verified` 並排下一次確認。
+
+- **全力響鈴一律不預排**：`MorningController.tick` 判斷時間到 → `HomeCheck` 確定 `home` 才 `scheduleSequence(startIn: 2)`。
+- `home` = 定位 60 秒內、精度 ≤ 100 m、距離 ≤ 半徑，且氣壓計沒有比基準低超過設定值。`away` = 距離減精度仍大於半徑。其他是 `unknown`，等最多 60 秒仍不確定就不響。
+- 響鈴中：`away`／`downstairs` 立刻 `stopRing`；`StopAlarmIntent` 與刷新重排前都先問在不在家。
+- 結束：連續 30 秒 `away`（記離家時間到 `NightRecord.departedAt`）或出門時間後 1 小時。
+- 早晨階段中 `locked` 為真（不能上膛、重置、改設定），但不蓋 `ArmedView`。
 
 ## 每天的流程
 
