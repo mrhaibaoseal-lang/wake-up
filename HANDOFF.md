@@ -2,7 +2,7 @@
 
 ## 目前進度（2026-12-09，分支 `claude/project-thread-cgn3nu`）
 
-- ✅ 已實作（`App/Morning.swift`、`App/MorningView.swift`，build 39 起），等使用者用 Feather 實測。
+- ✅ 已實作（`App/Morning.swift`、`App/MorningView.swift`，build 40 起），等使用者用 Feather 實測。
 - 跟原計畫的差異：
   - **加了氣壓計樓層判斷**（`CMAltimeter`）：GPS 分不出 7 樓家裡和 1 樓大廳，所以掃碼時記下氣壓，之後低超過 8 公尺（可設定）就算「樓下」→ 不響、正在響也立刻停。每次清醒確認通過時，若還在同一層（差 < 3 m）就更新基準，抵消天氣飄移。
   - 早晨階段最晚在出門時間後 1 小時自動結束（避免沒出門的日子整天卡住）。
