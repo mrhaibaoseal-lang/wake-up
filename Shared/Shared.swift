@@ -183,6 +183,22 @@ struct PoCState: Codable {
     var profileExpiration: Date? = nil // App 存下的憑證到期日（小工具讀不到 embedded.mobileprovision）
     var bedtimeReminderOn: Bool = true  // 睡前提醒「今晚還沒上膛」
     var bedtimeMinutes: Int = 23 * 60 + 30 // 睡前提醒時間（一天中的第幾分鐘），預設 23:30
+    var armedAt: Date? = nil          // 這次按上膛的時間（判斷是不是快速測試）
+
+    // 早晨階段（掃碼後到出門）
+    var morningEnabled: Bool = true
+    var homeLatitude: Double? = nil    // 家的位置：只存在手機，不寫進記錄
+    var homeLongitude: Double? = nil
+    var homeAccuracy: Double? = nil    // 設定家的位置時的定位精度（公尺）
+    var homeRadius: Int = 120          // 離家多遠（公尺）算出門
+    var departOffsetMinutes: Int = 30  // 出門時間 = 鬧鐘後幾分鐘
+    var checkIntervalMinutes: Int = 10 // 清醒確認間隔
+    var responseSeconds: Int = 90      // 清醒確認回應時間
+    var lateCapMinutes: Int = 30       // 遲到按鈕每天上限
+    var floorCheckEnabled: Bool = true // 氣壓計偵測下樓：下樓就不算在家
+    var floorDropMeters: Int = 8       // 比掃碼時低幾公尺算樓下
+    var morning: MorningSession? = nil // 進行中的早晨階段
+
     var lastUpdated: Date = Date()
 
     init() {}
@@ -216,8 +232,83 @@ struct PoCState: Codable {
         profileExpiration = try c.decodeIfPresent(Date.self, forKey: .profileExpiration)
         bedtimeReminderOn = try c.decodeIfPresent(Bool.self, forKey: .bedtimeReminderOn) ?? d.bedtimeReminderOn
         bedtimeMinutes = try c.decodeIfPresent(Int.self, forKey: .bedtimeMinutes) ?? d.bedtimeMinutes
+        armedAt = try c.decodeIfPresent(Date.self, forKey: .armedAt)
+        morningEnabled = try c.decodeIfPresent(Bool.self, forKey: .morningEnabled) ?? d.morningEnabled
+        homeLatitude = try c.decodeIfPresent(Double.self, forKey: .homeLatitude)
+        homeLongitude = try c.decodeIfPresent(Double.self, forKey: .homeLongitude)
+        homeAccuracy = try c.decodeIfPresent(Double.self, forKey: .homeAccuracy)
+        homeRadius = try c.decodeIfPresent(Int.self, forKey: .homeRadius) ?? d.homeRadius
+        departOffsetMinutes = try c.decodeIfPresent(Int.self, forKey: .departOffsetMinutes) ?? d.departOffsetMinutes
+        checkIntervalMinutes = try c.decodeIfPresent(Int.self, forKey: .checkIntervalMinutes) ?? d.checkIntervalMinutes
+        responseSeconds = try c.decodeIfPresent(Int.self, forKey: .responseSeconds) ?? d.responseSeconds
+        lateCapMinutes = try c.decodeIfPresent(Int.self, forKey: .lateCapMinutes) ?? d.lateCapMinutes
+        floorCheckEnabled = try c.decodeIfPresent(Bool.self, forKey: .floorCheckEnabled) ?? d.floorCheckEnabled
+        floorDropMeters = try c.decodeIfPresent(Int.self, forKey: .floorDropMeters) ?? d.floorDropMeters
+        morning = try? c.decodeIfPresent(MorningSession.self, forKey: .morning)
         lastUpdated = try c.decodeIfPresent(Date.self, forKey: .lastUpdated) ?? d.lastUpdated
     }
+}
+
+// MARK: - 早晨階段（掃碼後到出門）
+
+/// 掃碼成功後到離家之間的狀態。全力響鈴一律由 App 確認在家後才排（不預排），
+/// 所以 App 被殺掉時只會少響，不會在外面響。
+struct MorningSession: Codable {
+    var startedAt: Date
+    var baseDepartAt: Date          // 原本的出門時間
+    var lateMinutes: Int = 0        // 遲到按鈕累計延後
+    var departHandled: Bool = false // 出門時間的檢查做過了
+    var nextCheckAt: Date           // 下一次清醒確認
+    var code: String                // 這次要輸入的 2 位數
+    var ringing: Bool = false       // 早晨階段的全力響鈴中（phase 會是 armed/buffer）
+    var ringKind: String? = nil     // 響鈴原因（顯示用）
+    var baselinePressure: Double? = nil // 掃碼時（在家）的氣壓（kPa）
+    var passed: Int = 0
+    var failed: Int = 0             // 沒在時間內回應的次數
+    var skippedNotHome: Int = 0     // 該響但不確定在家而沒響的次數
+    var intervalSeconds: Int
+    var responseSeconds: Int
+    var lateCapMinutes: Int
+    var isTest: Bool = false
+
+    init(startedAt: Date, baseDepartAt: Date, nextCheckAt: Date,
+         intervalSeconds: Int, responseSeconds: Int, lateCapMinutes: Int, isTest: Bool) {
+        self.startedAt = startedAt
+        self.baseDepartAt = baseDepartAt
+        self.nextCheckAt = nextCheckAt
+        self.code = MorningSession.newCode()
+        self.intervalSeconds = intervalSeconds
+        self.responseSeconds = responseSeconds
+        self.lateCapMinutes = lateCapMinutes
+        self.isTest = isTest
+    }
+
+    var departAt: Date { baseDepartAt.addingTimeInterval(TimeInterval(lateMinutes * 60)) }
+    /// 出門時間後最多再持續多久（沒離家也結束，避免整天卡著）
+    var endsAt: Date { departAt.addingTimeInterval(isTest ? 600 : 3600) }
+    var deadline: Date { nextCheckAt.addingTimeInterval(TimeInterval(responseSeconds)) }
+
+    static func newCode() -> String { String(Int.random(in: 10...99)) }
+}
+
+extension PoCState {
+    var hasHome: Bool { homeLatitude != nil && homeLongitude != nil }
+
+    /// 早晨階段的全力響鈴結束（掃碼成功或確定不在家），排下一次清醒確認
+    mutating func finishMorningRing(now: Date = Date()) {
+        guard var m = morning else { return }
+        m.ringing = false
+        m.ringKind = nil
+        m.nextCheckAt = now.addingTimeInterval(TimeInterval(m.intervalSeconds))
+        m.code = MorningSession.newCode()
+        morning = m
+    }
+}
+
+/// App 在啟動時設定；Widget 程序裡是 nil。
+enum MorningHooks {
+    /// 早晨階段要全力響之前問 App：現在確定在家嗎？
+    static var canRingNow: (() async -> Bool)?
 }
 
 enum Store {

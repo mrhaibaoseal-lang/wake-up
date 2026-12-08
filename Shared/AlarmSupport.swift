@@ -156,6 +156,23 @@ struct StopAlarmIntent: LiveActivityIntent {
         }
 
         if state.phase.missionPending && state.stopRearmEnabled {
+            // 早晨階段：重響前先確認在家，不確定就不響
+            if state.morning?.ringing == true {
+                guard let gate = MorningHooks.canRingNow else {
+                    Log.write("📍 早晨響鈴按停止：交給 App 判斷要不要重響")
+                    return .result()
+                }
+                guard await gate() else {
+                    Store.update {
+                        if $0.morning?.ringing == true {
+                            $0.phase = .verified
+                            $0.finishMorningRing()
+                        }
+                    }
+                    Log.write("📍 早晨響鈴按停止：不確定在家 → 不重響")
+                    return .result()
+                }
+            }
             Store.update { $0.rearmCount += 1 }
             await AlarmController.scheduleSequence(
                 startIn: TimeInterval(state.rearmSeconds),

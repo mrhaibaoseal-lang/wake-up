@@ -132,6 +132,9 @@ struct ArmedView: View {
     private var ringingButtons: some View {
         VStack(spacing: 24) {
             Text("起床！").font(.system(size: 64, weight: .heavy)).foregroundStyle(.white)
+            if let kind = model.state.morning?.ringKind {
+                Text(kind).font(.title2.bold()).foregroundStyle(Color.wakeAccent)
+            }
             Text("去\(model.state.scanLocation)\(primary == .qr ? "掃" : "感應")\(name(primary))才會停")
                 .font(.title3)
                 .foregroundStyle(.white)

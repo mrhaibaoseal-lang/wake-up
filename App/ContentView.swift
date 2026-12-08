@@ -96,18 +96,18 @@ struct ContentView: View {
         ZStack {
             TabView(selection: $tab) {
                 alarmTab
-                    .toolbar(model.locked ? .hidden : .visible, for: .tabBar)
+                    .toolbar(model.showArmedOverlay ? .hidden : .visible, for: .tabBar)
                     .tabItem { Label("鬧鐘", systemImage: "alarm.fill") }
                     .tag(AppTab.alarm)
                 SleepView()
-                    .toolbar(model.locked ? .hidden : .visible, for: .tabBar)
+                    .toolbar(model.showArmedOverlay ? .hidden : .visible, for: .tabBar)
                     .tabItem { Label("睡眠", systemImage: "bed.double.fill") }
                     .tag(AppTab.sleep)
             }
             .tint(.wakeAccent)
 
             // 上膛／響鈴畫面蓋在分頁列之上：分頁列不能變成逃生口
-            if model.locked && !model.showQRScanner {
+            if model.showArmedOverlay && !model.showQRScanner {
                 ArmedView()
                     .ignoresSafeArea()
                     .zIndex(1)
@@ -125,12 +125,23 @@ struct ContentView: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         header
+                        if model.state.morning != nil && model.state.phase == .verified {
+                            MorningCard()
+                        }
                         if model.state.phase == .verified, let code = model.state.guidedPasscode {
                             passcodeCard(code)
                         }
                         alarmCard
                         checklistCard
                         setupCard
+                        NavigationLink {
+                            MorningSettingsView()
+                        } label: {
+                            RowLabel(icon: "sunrise.fill", title: "起床到出門",
+                                     detail: model.state.morningEnabled ? (model.state.hasHome ? "開" : "未設定家") : "關")
+                        }
+                        .buttonStyle(.plain)
+                        .card()
                         NavigationLink {
                             AdvancedView()
                         } label: {
@@ -219,9 +230,13 @@ struct ContentView: View {
             }
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.roundedRectangle(radius: 16))
-            .disabled(model.state.qrToken == nil)
+            .disabled(model.state.qrToken == nil || model.state.morning != nil)
             .padding(.top, 4)
-            if model.state.qrToken == nil {
+            if model.state.morning != nil {
+                Text("早晨階段進行中，出門後才能上膛")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            } else if model.state.qrToken == nil {
                 Text("請先在下方產生或恢復 QR Code")
                     .font(.caption)
                     .foregroundStyle(.orange)
@@ -248,6 +263,12 @@ struct ContentView: View {
             CheckRow(title: "鬧鐘權限", detail: model.authState == "authorized" ? "已允許" : model.authState,
                      ok: model.authState == "authorized")
             CheckRow(title: "憑證", detail: model.profileText, ok: !model.profileWarning)
+            if model.state.morningEnabled {
+                CheckRow(title: "家的位置", detail: model.state.hasHome ? "已設定" : "未設定",
+                         ok: model.state.hasHome)
+                CheckRow(title: "定位權限", detail: LocationService.shared.statusText,
+                         ok: LocationService.shared.isAlways && !LocationService.shared.reducedAccuracy)
+            }
             Text("上膛後：連按三下側邊按鈕 → 開始引導使用模式 → 插電")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -419,6 +440,7 @@ struct AdvancedView: View {
                 LabeledContent("App Group", value: model.appGroupText)
                 LabeledContent("憑證", value: model.profileText)
                 LabeledContent("系統內鬧鐘", value: AlarmController.summary(model.alarms))
+                LabeledContent("早晨階段", value: model.state.morning == nil ? "沒有進行" : "進行中")
                 Button("重新整理") { model.refresh() }
             }
 
