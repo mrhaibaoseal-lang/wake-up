@@ -165,7 +165,7 @@ final class AltitudeService {
     }
 
     /// 氣壓換算高度差（公尺）；比基準低是負的
-    static func heightChange(from base: Double, to current: Double) -> Double {
+    nonisolated static func heightChange(from base: Double, to current: Double) -> Double {
         44_330 * (1 - pow(current / base, 0.190_263))
     }
 }
