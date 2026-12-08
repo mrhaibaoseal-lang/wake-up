@@ -220,6 +220,22 @@ struct ContentView: View {
             Text(nextRingText)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+            if model.state.morningEnabled {
+                HStack(spacing: 12) {
+                    Image(systemName: "figure.walk.departure")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Color.wakeAccent)
+                    Text("出門時間")
+                    Spacer()
+                    DatePicker("", selection: departBinding, displayedComponents: .hourAndMinute)
+                        .labelsHidden()
+                        .disabled(model.locked)
+                }
+                .padding(.top, 4)
+                Text(departText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Button {
                 model.arm(at: alarmTime)
             } label: {
@@ -243,6 +259,28 @@ struct ContentView: View {
             }
         }
         .card()
+    }
+
+    /// 出門時間：存成一天中的第幾分鐘，沒選過就顯示鬧鐘後 N 分
+    private var departBinding: Binding<Date> {
+        Binding(
+            get: {
+                let alarm = AppModel.nextOccurrence(of: alarmTime)
+                return model.state.departure(after: alarm)
+            },
+            set: { date in
+                let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+                let minutes = (parts.hour ?? 7) * 60 + (parts.minute ?? 30)
+                model.state = Store.update { $0.departMinutes = minutes }
+            }
+        )
+    }
+
+    private var departText: String {
+        let alarm = AppModel.nextOccurrence(of: alarmTime)
+        let gap = max(0, Int(model.state.departure(after: alarm).timeIntervalSince(alarm) / 60))
+        let text = gap >= 60 ? "\(gap / 60) 小時\(gap % 60 > 0 ? " \(gap % 60) 分" : "")" : "\(gap) 分"
+        return "鬧鐘後 \(text)。到時還在家會全力響。"
     }
 
     private var nextRingText: String {

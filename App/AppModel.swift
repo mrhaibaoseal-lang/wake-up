@@ -280,8 +280,9 @@ final class AppModel {
             $0.rearmCount = 0
             $0.pendingScan = false
             $0.alarmDate = Date().addingTimeInterval(seconds)
+            $0.departAt = $0.departure(after: Date().addingTimeInterval(seconds))
         }
-        Log.write("🎯 上膛（\(source)）")
+        Log.write("🎯 上膛（\(source)）出門時間 \(armed.departAt.map { MorningController.clock.string(from: $0) } ?? "—")")
         SleepStore.startNight(armedAt: Date(), alarmAt: armed.alarmDate ?? Date().addingTimeInterval(seconds))
         await AlarmController.scheduleSequence(startIn: seconds, reason: "上膛")
         await BedtimeReminder.rescheduleNow()

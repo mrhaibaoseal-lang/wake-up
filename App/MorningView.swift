@@ -174,7 +174,7 @@ struct MorningSettingsView: View {
             }
 
             Section {
-                Stepper("出門時間：鬧鐘後 \(model.state.departOffsetMinutes) 分",
+                Stepper("沒選出門時間：鬧鐘後 \(model.state.departOffsetMinutes) 分",
                         value: model.binding(\.departOffsetMinutes), in: 10...180, step: 5)
                 Stepper("每 \(model.state.checkIntervalMinutes) 分鐘確認一次",
                         value: model.binding(\.checkIntervalMinutes), in: 3...30)
@@ -185,7 +185,7 @@ struct MorningSettingsView: View {
             } header: {
                 Text("時間")
             } footer: {
-                Text("晚點出門每按一次 +10 分鐘。出門時間後 1 小時還沒離家也會自動結束。")
+                Text("出門時間在首頁上膛的地方選，會沿用到下次。還沒選過時才用「鬧鐘後 N 分」。晚點出門每按一次 +10 分鐘。出門時間後 1 小時還沒離家也會自動結束。")
             }
             .disabled(model.locked)
 

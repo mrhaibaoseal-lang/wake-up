@@ -191,7 +191,9 @@ struct PoCState: Codable {
     var homeLongitude: Double? = nil
     var homeAccuracy: Double? = nil    // 設定家的位置時的定位精度（公尺）
     var homeRadius: Int = 120          // 離家多遠（公尺）算出門
-    var departOffsetMinutes: Int = 30  // 出門時間 = 鬧鐘後幾分鐘
+    var departOffsetMinutes: Int = 30  // 沒選出門時間時：鬧鐘後幾分鐘
+    var departMinutes: Int? = nil      // 上膛時選的出門時間（一天中的第幾分鐘），下次沿用
+    var departAt: Date? = nil          // 這次上膛的出門時間
     var checkIntervalMinutes: Int = 10 // 清醒確認間隔
     var responseSeconds: Int = 90      // 清醒確認回應時間
     var lateCapMinutes: Int = 30       // 遲到按鈕每天上限
@@ -239,6 +241,8 @@ struct PoCState: Codable {
         homeAccuracy = try c.decodeIfPresent(Double.self, forKey: .homeAccuracy)
         homeRadius = try c.decodeIfPresent(Int.self, forKey: .homeRadius) ?? d.homeRadius
         departOffsetMinutes = try c.decodeIfPresent(Int.self, forKey: .departOffsetMinutes) ?? d.departOffsetMinutes
+        departMinutes = try c.decodeIfPresent(Int.self, forKey: .departMinutes)
+        departAt = try c.decodeIfPresent(Date.self, forKey: .departAt)
         checkIntervalMinutes = try c.decodeIfPresent(Int.self, forKey: .checkIntervalMinutes) ?? d.checkIntervalMinutes
         responseSeconds = try c.decodeIfPresent(Int.self, forKey: .responseSeconds) ?? d.responseSeconds
         lateCapMinutes = try c.decodeIfPresent(Int.self, forKey: .lateCapMinutes) ?? d.lateCapMinutes
@@ -293,6 +297,17 @@ struct MorningSession: Codable {
 
 extension PoCState {
     var hasHome: Bool { homeLatitude != nil && homeLongitude != nil }
+
+    /// 鬧鐘之後第一個符合選好出門時間的時刻；沒選過就用鬧鐘後 N 分
+    func departure(after alarm: Date) -> Date {
+        guard let minutes = departMinutes else {
+            return alarm.addingTimeInterval(TimeInterval(departOffsetMinutes * 60))
+        }
+        let calendar = Calendar.current
+        let parts = DateComponents(hour: minutes / 60, minute: minutes % 60)
+        return calendar.nextDate(after: alarm, matching: parts, matchingPolicy: .nextTime)
+            ?? alarm.addingTimeInterval(TimeInterval(departOffsetMinutes * 60))
+    }
 
     /// 早晨階段的全力響鈴結束（掃碼成功或確定不在家），排下一次清醒確認
     mutating func finishMorningRing(now: Date = Date()) {

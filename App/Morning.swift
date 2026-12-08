@@ -284,7 +284,7 @@ final class MorningController {
         }
         let now = Date()
         let interval = max(60, s.checkIntervalMinutes * 60)
-        var depart = alarm.addingTimeInterval(TimeInterval(s.departOffsetMinutes * 60))
+        var depart = s.departAt ?? s.departure(after: alarm)
         if depart < now.addingTimeInterval(TimeInterval(interval)) {
             depart = now.addingTimeInterval(TimeInterval(interval))
         }
