@@ -68,7 +68,7 @@ idle ──上膛──▶ armed ──打開掃描──▶ buffer ──掃到
 | `App/KeepAlive.swift` | 音訊引擎：無聲保活、警報聲播放、中斷恢復 |
 | `App/QRSupport.swift` | 產生 QR 圖片、VisionKit 掃描器、QR 顯示頁 |
 | `App/NFCScanner.swift` | 讀 NFC 標籤 UID |
-| `App/UnlockSignal.swift` | 起床訊號：驗證成功後把解鎖時間 POST 到使用者的 LazyTodo Worker（`/wake/unlock`），給 Muse 推今日摘要。只送不收、背景執行、失敗留著下次回前景補送（最多 5 筆、36 小時內）；網址存 UserDefaults、token 存 Keychain；設定頁區塊 `UnlockSignalSection` |
+| `App/UnlockSignal.swift` | 起床訊號：驗證成功後把解鎖事件（UUID、ISO 8601 解鎖時間、日期）POST 到使用者的 LazyTodo Worker（`/wake/unlock`），給 Muse 推今日摘要。只送不收、背景執行、失敗留著下次回前景補送（最多 5 筆、36 小時內）；重送用同一個 UUID；網址存 UserDefaults、寫入權杖存 Keychain；「送測試事件」送 test=true；設定頁區塊 `UnlockSignalSection` |
 | `App/TerminationGuard.swift` | App 被滑掉時的備援（實測效果有限）、通知連發 |
 | `App/Sounds/wake_alarm.wav` | 程式合成的刺耳警報音（AlarmKit 與 App 警報聲共用） |
 | `App/Assets.xcassets` | App 圖示 |
