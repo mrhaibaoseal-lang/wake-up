@@ -3,6 +3,10 @@ name: Build unsigned IPA
 on:
   push:
     branches: ["claude/**", "main"]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
   workflow_dispatch:
 
 permissions:
@@ -12,6 +16,11 @@ permissions:
 concurrency:
   group: build-ipa
   cancel-in-progress: true
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+  HOMEBREW_NO_ANALYTICS: "1"
 
 jobs:
   build:
