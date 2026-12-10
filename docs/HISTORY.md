@@ -170,3 +170,11 @@
 - 不開引導模式：NFC 視窗正常出現，可以感應解除。
 - 開引導模式：按「感應 NFC 卡片」後**系統視窗不會出現，但貼近卡片仍能解除**。上次「按了沒反應」就是這個原因。
 - 修正：App 自己顯示「感應中…」畫面（含操作說明、緩衝秒數、取消按鈕），取消時不顯示錯誤紅字。
+
+## 18. 起床訊號：解鎖後讓 Muse 推今日摘要（12/11）
+
+- 使用者想讓「起床解鎖」當一天的開機按鈕：解鎖後 Muse AI 列出今天的摘要。Muse 沒有可以被叫醒的網址，改成 Muse 自己每分鐘輪詢。
+- 架構：起床 App 解鎖成功 → POST 解鎖時間到 LazyTodo 的 Cloudflare Worker（`lazy-todo-ios` repo 的 `muse-bridge`，`/wake/unlock`）→ Muse 腳本每分鐘 GET `/wake/today` → 看到解鎖就推摘要 → POST `/wake/summary-sent`。不另開 Worker，沿用懶人待辦那個。
+- 起床 App 只多一件事：`verifySuccess` 解除鬧鐘之後呼叫 `UnlockSignal.record`。只送不收，Worker 回什麼都不影響鬧鐘；不做遠端解鎖或改鬧鐘。
+- 起床 App 用獨立的「起床 token」（只能寫解鎖時間），不是 LazyTodo 的 App token；token 存 Keychain，這個公開 repo 裡沒有網址或 token。
+

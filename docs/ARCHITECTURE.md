@@ -41,7 +41,7 @@ idle ──上膛──▶ armed ──打開掃描──▶ buffer ──掃到
 
 上膛時 `SleepStore.startNight`（`armedAt` = 按上膛的時間當作上床）；掃碼成功 `finishNight` 補 `verifiedAt` 與被關次數；手動重置刪掉沒驗證的那筆。時數 = `verifiedAt − armedAt`，1～16 小時之外不計（快速測試也就不會算進去，起床速度同樣只算有效的晚上）。歸屬到 `verifiedAt` 那天，一週從週一開始。
 
-**安全底線**：小工具、即時動態、控制中心都只能看或打開 App（`wakeup://open`），不能停止、解除、延後。
+**安全底線**：小工具、即時動態、控制中心都只能看或打開 App（`wakeup://open`），不能停止、解除、延後。起床訊號也一樣：只在鬧鐘已解除後往外送時間，不接收任何指令。
 
 ### 排程的關鍵機制
 
@@ -68,6 +68,7 @@ idle ──上膛──▶ armed ──打開掃描──▶ buffer ──掃到
 | `App/KeepAlive.swift` | 音訊引擎：無聲保活、警報聲播放、中斷恢復 |
 | `App/QRSupport.swift` | 產生 QR 圖片、VisionKit 掃描器、QR 顯示頁 |
 | `App/NFCScanner.swift` | 讀 NFC 標籤 UID |
+| `App/UnlockSignal.swift` | 起床訊號：驗證成功後把解鎖時間 POST 到使用者的 LazyTodo Worker（`/wake/unlock`），給 Muse 推今日摘要。只送不收、背景執行、失敗留著下次回前景補送（最多 5 筆、36 小時內）；網址存 UserDefaults、token 存 Keychain；設定頁區塊 `UnlockSignalSection` |
 | `App/TerminationGuard.swift` | App 被滑掉時的備援（實測效果有限）、通知連發 |
 | `App/Sounds/wake_alarm.wav` | 程式合成的刺耳警報音（AlarmKit 與 App 警報聲共用） |
 | `App/Assets.xcassets` | App 圖示 |
