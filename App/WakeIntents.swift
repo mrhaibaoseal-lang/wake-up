@@ -27,6 +27,9 @@ struct ArmAlarmIntent: AppIntent {
             Log.write("⛔️ 捷徑上膛被拒：鬧鐘進行中（\(hour):\(minute)）")
             return .result(dialog: Self.dialog("鬧鐘進行中，不能改時間"))
         }
+        if state.morning != nil {
+            return .result(dialog: Self.dialog("早晨階段進行中，出門後才能上膛"))
+        }
         guard state.qrToken != nil else {
             return .result(dialog: Self.dialog("還沒設定 QR Code，請先在 App 裡產生"))
         }

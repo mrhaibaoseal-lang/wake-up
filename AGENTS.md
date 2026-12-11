@@ -28,9 +28,9 @@
 | 編譯 | **沒有 Mac**。只能 push 到 GitHub，由 GitHub Actions 的 `macos-26` runner 編譯**未簽名** IPA |
 | 專案檔 | 用 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 從 `project.yml` 產生，`*.xcodeproj`、`Info.plist`、`*.entitlements` 都不進版控 |
 | 簽名安裝 | 使用者在手機上用 **Feather** 搭配向第三方（Flarestore）買的 `.p12` + `.mobileprovision` 簽名側載 |
-| 發佈 | CI 把 IPA、`source.json`（Feather / AltStore 來源格式）、`icon.png` 上傳到 GitHub Release `poc-latest`（覆蓋上傳，不刪除） |
+| 發佈 | **只有 `main`**、而且單元測試與打包都通過時，CI 才把 IPA、`source.json`（Feather / AltStore 來源格式）、`icon.png` 上傳到 GitHub Release `poc-latest`（覆蓋上傳，不刪除）。開發分支只測試＋打包當檢查，不覆蓋 Feather |
 | 版本號 | `MARKETING_VERSION = 1.0.<run_number>`、`CFBundleVersion = <run_number>` |
-| 分支 | `main` 是最新的穩定版；開發在 `claude/ios-alarm-anti-oversleep-arch-0kfw86` 或新分支，完成後合併回 `main`。兩者 push 都會觸發編譯 |
+| 分支 | `main` 是使用者手機上的版本；開發在新的 `claude/...` 分支，完成後開 PR 合併回 `main`。分支 push 會觸發測試＋打包，合併進 main 才會發佈 |
 | Repo | **公開**：`mrhaibaoseal-lang/wake-up` |
 
 ### 固定網址
@@ -49,8 +49,8 @@
 ## 怎麼驗證修改
 
 1. 在本機或雲端改程式（無法在 Linux / Windows 編譯 Swift）。
-2. push 到開發分支 → 等 GitHub Actions「Build unsigned IPA」完成（通常排隊 1～6 分鐘、編譯約 1.5 分鐘）。
-3. 編譯失敗就讀 job log 修正。成功後確認 `source.json` 的 `version` 變成新的 `1.0.<N>`。
+2. push 到開發分支 → 等 GitHub Actions「Build unsigned IPA」的 `test`、`build` 都通過（通常排隊 1～6 分鐘、編譯約 1.5 分鐘）。
+3. 失敗就讀 job log 修正。通過後合併進 `main`，等 `publish` 完成，確認 `source.json` 的 `version` 變成新的 `1.0.<N>`。
 4. 請使用者用 Feather 更新、照 [`docs/SETTINGS.md`](docs/SETTINGS.md) 的測試清單實測，並從 App「進階 → 記錄」分享 `poc.log` 回來分析。
 
 **測試一律在「鎖屏」或「引導使用模式」下進行**：手機解鎖、螢幕亮著時 AlarmKit 鬧鐘可能只短震一下（見 FINDINGS）。

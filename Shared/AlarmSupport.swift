@@ -12,6 +12,14 @@ struct WakeMetadata: AlarmMetadata {
     var ringingSince: Date? = nil
 }
 
+extension AlarmSound {
+    /// AlarmKit 用的聲音設定。檔名要含副檔名（只寫檔名在 iOS 26.5 實測會退回預設）；
+    /// 內建的在 App bundle，匯入的在 App 的 Library/Sounds
+    static func alertSound(for choice: String) -> AlertConfiguration.AlertSound {
+        choice == systemDefault ? .default : .named(choice)
+    }
+}
+
 enum AlarmController {
     static func ensureAuthorized() async -> Bool {
         let manager = AlarmManager.shared
@@ -88,7 +96,7 @@ enum AlarmController {
             attributes: attributes,
             stopIntent: StopAlarmIntent(alarmID: id.uuidString),
             secondaryIntent: GoScanIntent(alarmID: id.uuidString),
-            sound: Store.load().customSound ? .named("wake_alarm.wav") : .default
+            sound: AlarmSound.alertSound(for: current.alarmSound)
         )
         _ = try await AlarmManager.shared.schedule(id: id, configuration: configuration)
         if log { Log.write("⏰ 排程 \(id.short) 於 \(Log.formatter.string(from: fireDate))（+\(Int(seconds))s）原因：\(reason)") }
@@ -156,6 +164,23 @@ struct StopAlarmIntent: LiveActivityIntent {
         }
 
         if state.phase.missionPending && state.stopRearmEnabled {
+            // 早晨階段：重響前先確認在家，不確定就不響
+            if state.morning?.ringing == true {
+                guard let gate = MorningHooks.canRingNow else {
+                    Log.write("📍 早晨響鈴按停止：交給 App 判斷要不要重響")
+                    return .result()
+                }
+                guard await gate() else {
+                    Store.update {
+                        if $0.morning?.ringing == true {
+                            $0.phase = .verified
+                            $0.finishMorningRing()
+                        }
+                    }
+                    Log.write("📍 早晨響鈴按停止：不確定在家 → 不重響")
+                    return .result()
+                }
+            }
             Store.update { $0.rearmCount += 1 }
             await AlarmController.scheduleSequence(
                 startIn: TimeInterval(state.rearmSeconds),

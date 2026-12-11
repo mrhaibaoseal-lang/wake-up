@@ -36,7 +36,7 @@ https://github.com/mrhaibaoseal-lang/wake-up/releases/download/poc-latest/WakeUp
 - **不要**勾「移除 PlugIns」（小工具要用）
 - Bundle ID 保持 `app.calcite3909.scorpio3556`
 
-每次 push 到開發分支，GitHub Actions 會重新編譯並更新上面兩個網址，版本號是 `1.0.<build>`。
+合併進 `main` 後，GitHub Actions 會測試、重新編譯並更新上面兩個網址，版本號是 `1.0.<build>`。開發分支只做檢查，不會更新這兩個網址。
 
 ## 第一次設定
 

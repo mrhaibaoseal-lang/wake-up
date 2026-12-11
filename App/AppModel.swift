@@ -1,6 +1,7 @@
 import SwiftUI
 import AlarmKit
 import Observation
+import CoreLocation
 
 @MainActor
 @Observable
@@ -25,8 +26,12 @@ final class AppModel {
     }
     var showQRCode = false
 
-    /// 上膛中（任務未完成）鎖住設定與重置，避免半夢半醒的自己關掉
-    var locked: Bool { state.phase.missionPending }
+    /// 上膛中（任務未完成）或早晨階段中鎖住設定與重置，避免半夢半醒的自己關掉
+    var locked: Bool { state.phase.missionPending || state.morning != nil }
+    /// 上膛／響鈴畫面蓋住整個 App（早晨階段沒在響時不蓋）
+    var showArmedOverlay: Bool { state.phase.missionPending }
+    var homeSetupBusy = false
+    var homeSetupMessage: String?
     var guidedAccessOn = UIAccessibility.isGuidedAccessEnabled
 
     func generateGuidedPasscode() -> String {
@@ -49,6 +54,12 @@ final class AppModel {
     @ObservationIgnored private var alertingSince: [UUID: Date] = [:]
     @ObservationIgnored private var refreshing = false
     var keepAliveRunning = false
+
+    // 天氣
+    var weather: WeatherReport? = WeatherService.loadCached()
+    var weatherLoading = false
+    var weatherError: String?
+    @ObservationIgnored private let locationOnce = LocationOnce()
 
     init() {
         startRefresher()
@@ -109,6 +120,61 @@ final class AppModel {
         startPendingWatchers()
         BedtimeReminder.reschedule()
         Task { await UnlockSignal.flush() }  // 補送上次沒送出去的起床訊號
+        // 起床後打開 App：天氣超過 30 分鐘就更新
+        if !locked, (weather?.fetchedAt.timeIntervalSinceNow ?? -.infinity) < -1800 {
+            updateWeather(reason: "打開 App")
+        }
+    }
+
+    // MARK: 天氣
+
+    func updateWeather(reason: String, minInterval: TimeInterval = 60) {
+        guard state.weatherLatitude != nil, !weatherLoading else { return }
+        weatherLoading = true
+        Task {
+            if let report = await WeatherService.refresh(reason: reason, minInterval: minInterval) {
+                state = Store.load()   // 氣象署鄉鎮可能剛找到
+                weather = report
+                weatherError = nil
+            } else {
+                // 跳過（剛抓過）或失敗：改用快取（上膛時在背景抓的也會在這裡讀到）
+                weather = WeatherService.loadCached() ?? weather
+                if reason == "手動" { weatherError = "沒有更新成功，顯示的是上次的資料" }
+            }
+            weatherLoading = false
+        }
+    }
+
+    /// 用目前位置當天氣位置（只抓一次）
+    func setWeatherLocationFromGPS() {
+        guard !weatherLoading else { return }
+        weatherLoading = true
+        weatherError = nil
+        Task {
+            do {
+                let location = try await locationOnce.request()
+                let lat = (location.coordinate.latitude * 100).rounded() / 100
+                let lon = (location.coordinate.longitude * 100).rounded() / 100
+                state = Store.update {
+                    $0.weatherLatitude = lat
+                    $0.weatherLongitude = lon
+                    $0.cwaDataset = nil   // 位置換了，氣象署鄉鎮要重新找
+                    $0.cwaCounty = nil
+                    $0.cwaTown = nil
+                }
+                Log.write("📍 天氣位置已設定")
+                weatherLoading = false
+                updateWeather(reason: "設定位置", minInterval: 0)
+            } catch {
+                weatherError = error.localizedDescription
+                Log.write("⚠️ 定位失敗：\(error.localizedDescription)")
+                weatherLoading = false
+            }
+        }
+    }
+
+    func setHeatTolerance(_ value: HeatTolerance) {
+        state = Store.update { $0.heatTolerance = value }
     }
 
     // MARK: 睡前提醒
@@ -146,8 +212,8 @@ final class AppModel {
     private func refreshTick() async {
         let latest = Store.load()
 
-        // 上膛期間保持 App 活著，解除後就停
-        if latest.phase.missionPending { KeepAlive.shared.start() } else { KeepAlive.shared.stop() }
+        // 上膛期間與早晨階段保持 App 活著，結束後就停
+        if latest.phase.missionPending || latest.morning != nil { KeepAlive.shared.start() } else { KeepAlive.shared.stop() }
         keepAliveRunning = KeepAlive.shared.running
 
         // 時間到了還沒掃碼：App 自己播警報聲。掃描緩衝中（phase = buffer）暫停。
@@ -162,6 +228,21 @@ final class AppModel {
             Log.write(guided ? "🔒 引導使用模式：開" : "🔓 引導使用模式：關")
         }
         if state.phase != latest.phase { state = latest }
+
+        // 早晨階段：清醒確認、出門時間、離家偵測
+        if latest.morning != nil || state.morning != nil {
+            await MorningController.shared.tick()
+            let after = Store.load()
+            if after.lastUpdated != state.lastUpdated { state = after }
+        }
+
+        // 鬧鐘前 30 分鐘抓一次最新天氣（整晚背景保活中，網路可用）
+        if latest.phase.missionPending, let alarm = latest.alarmDate {
+            let preAlarm = alarm.addingTimeInterval(-1800)
+            if Date() >= preAlarm, (weather?.fetchedAt ?? .distantPast) < preAlarm {
+                updateWeather(reason: "鬧鐘前")
+            }
+        }
 
         guard latest.phase.missionPending, latest.refreshSeconds > 0,
               !showQRScanner, !scanning, !refreshing else {
@@ -178,6 +259,11 @@ final class AppModel {
         guard let oldest = current.values.min(),
               now.timeIntervalSince(oldest) >= Double(latest.refreshSeconds) else { return }
 
+        // 早晨階段的響鈴：換新的之前也要確定在家
+        if latest.morning?.ringing == true && !MorningController.shared.isHomeNow() {
+            alertingSince.removeAll()
+            return
+        }
         refreshing = true
         alertingSince.removeAll()
         Log.write("🔄 響了 \(latest.refreshSeconds)s 還沒解除 → 換一顆新的")
@@ -252,15 +338,22 @@ final class AppModel {
     /// 上膛本體：App 按鈕與捷徑／Siri 共用。呼叫端要自己先確認不在 missionPending。
     @discardableResult
     static func performArm(after seconds: TimeInterval, source: String) async -> Bool {
+        if Store.load().morning != nil {
+            Log.write("⛔️ 早晨階段進行中，不能上膛（\(source)）")
+            return false
+        }
         guard await AlarmController.ensureAuthorized() else { return false }
         NotificationBurst.requestAuthorization()
         let armed = Store.update {
+            $0.armedAt = Date()
             $0.phase = .armed
             $0.rearmCount = 0
             $0.pendingScan = false
             $0.alarmDate = Date().addingTimeInterval(seconds)
+            $0.departAt = $0.departure(after: Date().addingTimeInterval(seconds))
         }
-        Log.write("🎯 上膛（\(source)）")
+        Log.write("🎯 上膛（\(source)）出門時間 \(armed.departAt.map { MorningController.clock.string(from: $0) } ?? "—")")
+        Task { await WeatherService.refresh(reason: "上膛") }
         SleepStore.startNight(armedAt: Date(), alarmAt: armed.alarmDate ?? Date().addingTimeInterval(seconds))
         await AlarmController.scheduleSequence(startIn: seconds, reason: "上膛")
         await BedtimeReminder.rescheduleNow()
@@ -312,12 +405,25 @@ final class AppModel {
             if canUnlock(with: other) { chosen = other }
         }
         unlockError = nil
-        if state.phase.missionPending { startScanBuffer() }
+        if state.phase.missionPending {
+            if isBeforeAlarm {
+                // 還沒到響鈴時間：只開相機／NFC，不動已排好的鬧鐘（避免誤按就提前開始響）
+                Log.write("📷 鬧鐘還沒到，掃描不影響排程")
+            } else {
+                startScanBuffer()
+            }
+        }
         Log.write("🔓 開始解鎖：\(chosen == .qr ? "QR" : "NFC")")
         switch chosen {
         case .qr: showQRScanner = true
         case .nfc: startScan()
         }
+    }
+
+    /// 離預定響鈴還超過緩衝秒數：這時候掃描是提前解除，不該重排鬧鐘
+    private var isBeforeAlarm: Bool {
+        guard let date = state.alarmDate else { return false }
+        return date.timeIntervalSinceNow > TimeInterval(state.bufferSeconds)
     }
 
     /// 掃描一打開就先取消全部、緩衝 bufferSeconds，免得響鈴畫面蓋住相機
@@ -334,7 +440,12 @@ final class AppModel {
     /// 關掉相機（或 NFC 失敗）卻沒驗證成功 → 幾秒後恢復響鈴
     func scannerDismissed() {
         let latest = Store.load()
-        guard latest.phase.missionPending else { return }
+        // 只有響鈴後開過緩衝（phase == .buffer）才需要恢復響鈴；
+        // 時間到之前的掃描沒動過排程，原本的鬧鐘照常會響
+        guard latest.phase == .buffer else {
+            if latest.phase == .armed { Log.write("📷 提前掃描沒成功，鬧鐘維持原本時間") }
+            return
+        }
         state = Store.update { $0.phase = .armed }
         Log.write("📷 關掉掃描但沒成功 → \(latest.rearmSeconds)s 後恢復響鈴")
         Task {
@@ -348,20 +459,54 @@ final class AppModel {
             Log.write("✅ \(source) 正確（目前未上膛，只是測試）")
             return
         }
+        let morningRing = state.morning?.ringing == true
         state = Store.update {
             $0.phase = .verified
             $0.pendingScan = false
-            $0.verifiedAt = Date()
+            if morningRing {
+                $0.finishMorningRing()
+            } else {
+                $0.verifiedAt = Date()
+            }
         }
-        SleepStore.finishNight(verifiedAt: state.verifiedAt ?? Date(), rearmCount: state.rearmCount)
+        if !morningRing {
+            SleepStore.finishNight(verifiedAt: state.verifiedAt ?? Date(), rearmCount: state.rearmCount)
+        }
         AlarmController.disarm(reason: "\(source) 驗證成功")
         NotificationBurst.clear()
         BedtimeReminder.reschedule()
         unlockError = nil
         Log.write("✅ \(source) 驗證成功，鬧鐘解除")
+        // 通知都被清掉了，早晨階段的提醒要在後面重排
+        if morningRing {
+            MorningController.shared.ringScanned()
+        } else {
+            MorningController.shared.startAfterWake()
+        }
         refresh()
-        // 鬧鐘已經解除後才送起床訊號（只送時間、背景執行，失敗也不影響任何東西）
-        UnlockSignal.record(state.verifiedAt ?? Date())
+        // 鬧鐘已經解除後才送起床訊號（只送時間、背景執行，失敗也不影響任何東西）。
+        // 早晨階段的響鈴掃碼不是「起床」，不重送。
+        if !morningRing {
+            UnlockSignal.record(state.verifiedAt ?? Date())
+        }
+        updateWeather(reason: "起床", minInterval: 0)
+        // 早晨階段的響鈴掃碼不重唸天氣
+        if state.wakeSpeechOn && !morningRing {
+            Task {
+                // 等警報聲停乾淨、最新天氣抓完（最多約 5 秒，抓不到就用鬧鐘前那份）
+                try? await Task.sleep(for: .seconds(1))
+                for _ in 0..<20 where weatherLoading {
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+                speakWeather()
+            }
+        }
+    }
+
+    /// 唸一段很短的天氣（解鎖成功後自動、或按天氣卡上的喇叭）
+    func speakWeather() {
+        WakeSpeech.shared.speak(WakeSpeech.text(report: weather, untilHour: state.weatherUntilHour,
+                                                tolerance: state.heatTolerance))
     }
 
     // MARK: QR
@@ -437,6 +582,65 @@ final class AppModel {
         nfcCancelledByUser = true
         Log.write("NFC：使用者取消")
         scanner.cancel()
+    }
+
+    // MARK: 早晨階段
+
+    @discardableResult
+    func answerMorning(_ text: String) -> Bool {
+        let ok = MorningController.shared.answer(text)
+        refresh()
+        return ok
+    }
+
+    func lateDeparture() {
+        MorningController.shared.addLate()
+        refresh()
+    }
+
+    func startMorningTest() {
+        guard !locked else { return }
+        MorningController.shared.startTest()
+        refresh()
+    }
+
+    var homeReadingText: String {
+        MorningController.shared.reading(state).text
+    }
+
+    /// 用目前位置設定家：最多等 20 秒，拿精度 30 公尺內的定位（拿不到就用 100 公尺內最好的）
+    func setHomeFromCurrentLocation() {
+        guard !locked, !homeSetupBusy else { return }
+        homeSetupBusy = true
+        homeSetupMessage = "定位中…"
+        let service = LocationService.shared
+        service.requestAuthorization()
+        service.want("home", true)
+        let started = Date()
+        Task {
+            var best: CLLocation?
+            while Date().timeIntervalSince(started) < 20 {
+                try? await Task.sleep(for: .seconds(1))
+                if let loc = service.lastLocation, loc.timestamp > started, loc.horizontalAccuracy >= 0,
+                   loc.horizontalAccuracy < (best?.horizontalAccuracy ?? .greatestFiniteMagnitude) {
+                    best = loc
+                }
+                if let best, best.horizontalAccuracy <= 30 { break }
+            }
+            service.want("home", false)
+            homeSetupBusy = false
+            guard let best, best.horizontalAccuracy <= 100 else {
+                homeSetupMessage = "定位不夠準（\(best.map { "±\(Int($0.horizontalAccuracy))m" } ?? "沒有定位")），到窗邊再試一次，並確認定位權限與「精確位置」都有開"
+                return
+            }
+            state = Store.update {
+                $0.homeLatitude = best.coordinate.latitude
+                $0.homeLongitude = best.coordinate.longitude
+                $0.homeAccuracy = best.horizontalAccuracy
+            }
+            homeSetupMessage = "已設定（精度 ±\(Int(best.horizontalAccuracy)) 公尺）"
+            Log.write("🏠 設定家的位置（精度 ±\(Int(best.horizontalAccuracy))m）")
+        }
     }
 
     func removeTag(_ uid: String) {

@@ -155,6 +155,9 @@ enum Phase: String, Codable {
 enum UnlockMethod: String, Codable {
     case qr
     case nfc
+
+    /// 畫面文字用：「掃 QR Code」「感應 NFC 卡片」
+    var actionText: String { self == .qr ? "掃 QR Code" : "感應 NFC 卡片" }
 }
 
 struct PoCState: Codable {
@@ -168,7 +171,7 @@ struct PoCState: Codable {
     var nfcWhitelist: [String] = []
     var unlockMethod: UnlockMethod = .qr
     var qrToken: String? = nil
-    var customSound: Bool = true      // 系統鬧鐘改用 App 內附的刺耳警報音
+    var alarmSound: String = AlarmSound.defaultChoice // 鬧鐘聲音：內建檔名、匯入的檔名，或 AlarmSound.systemDefault
     var keepScreenOn: Bool = true     // 上膛後禁止自動鎖定（關掉才能用引導模式的「螢幕自動鎖定」）
     var scanLocation: String = "客廳"   // QR Code 貼的位置（只用於顯示文字）
     var guidedPasscode: String? = nil  // 引導使用模式密碼：上膛中隱藏，掃碼成功後才顯示
@@ -183,9 +186,38 @@ struct PoCState: Codable {
     var profileExpiration: Date? = nil // App 存下的憑證到期日（小工具讀不到 embedded.mobileprovision）
     var bedtimeReminderOn: Bool = true  // 睡前提醒「今晚還沒上膛」
     var bedtimeMinutes: Int = 23 * 60 + 30 // 睡前提醒時間（一天中的第幾分鐘），預設 23:30
+    var armedAt: Date? = nil          // 這次按上膛的時間（判斷是不是快速測試）
+
+    // 早晨階段（掃碼後到出門）
+    var morningEnabled: Bool = true
+    var homeLatitude: Double? = nil    // 家的位置：只存在手機，不寫進記錄
+    var homeLongitude: Double? = nil
+    var homeAccuracy: Double? = nil    // 設定家的位置時的定位精度（公尺）
+    var homeRadius: Int = 120          // 離家多遠（公尺）算出門
+    var departOffsetMinutes: Int = 30  // 沒選出門時間時：鬧鐘後幾分鐘
+    var departMinutes: Int? = nil      // 上膛時選的出門時間（一天中的第幾分鐘），下次沿用
+    var departAt: Date? = nil          // 這次上膛的出門時間
+    var checkIntervalMinutes: Int = 10 // 清醒確認間隔
+    var responseSeconds: Int = 90      // 清醒確認回應時間
+    var lateCapMinutes: Int = 30       // 遲到按鈕每天上限
+    var floorCheckEnabled: Bool = true // 氣壓計偵測下樓：下樓就不算在家
+    var floorDropMeters: Int = 8       // 比掃碼時低幾公尺算樓下
+    var morning: MorningSession? = nil // 進行中的早晨階段
+
+    var weatherLatitude: Double? = nil   // 天氣位置（只存在手機，四捨五入到小數 2 位約 1 公里）
+    var weatherLongitude: Double? = nil
+    var heatTolerance: HeatTolerance = .hot // 穿衣體質（使用者怕熱）
+    var weatherUntilHour: Int = 22          // 穿衣建議考慮到幾點
+    var wakeSpeechOn: Bool = true           // 解鎖成功後語音播報天氣
+    var cwaKey: String = ""                 // 中央氣象署開放資料授權碼（只存在手機，不能進 repo）
+    var cwaDataset: String? = nil           // 依天氣位置找到的縣市資料集，例如 F-D0047-061
+    var cwaCounty: String? = nil            // 例如 臺北市
+    var cwaTown: String? = nil              // 例如 大安區
     var lastUpdated: Date = Date()
 
     init() {}
+
+    private enum LegacyKeys: String, CodingKey { case customSound }
 
     // 新增欄位時舊資料仍可讀（缺的欄位用預設值），避免白名單被清掉
     init(from decoder: Decoder) throws {
@@ -204,7 +236,14 @@ struct PoCState: Codable {
         guidedPasscode = try c.decodeIfPresent(String.self, forKey: .guidedPasscode)
         scanLocation = try c.decodeIfPresent(String.self, forKey: .scanLocation) ?? d.scanLocation
         keepScreenOn = try c.decodeIfPresent(Bool.self, forKey: .keepScreenOn) ?? d.keepScreenOn
-        customSound = try c.decodeIfPresent(Bool.self, forKey: .customSound) ?? d.customSound
+        if let sound = try c.decodeIfPresent(String.self, forKey: .alarmSound) {
+            alarmSound = sound
+        } else if let legacy = try? decoder.container(keyedBy: LegacyKeys.self),
+                  (try? legacy.decodeIfPresent(Bool.self, forKey: .customSound)) == false {
+            alarmSound = AlarmSound.systemDefault  // 舊版關掉「刺耳警報音」的人維持系統鈴聲
+        } else {
+            alarmSound = d.alarmSound
+        }
         chainSeconds = try c.decodeIfPresent(Int.self, forKey: .chainSeconds) ?? d.chainSeconds
         chainCount = try c.decodeIfPresent(Int.self, forKey: .chainCount) ?? d.chainCount
         sequenceGeneration = try c.decodeIfPresent(Int.self, forKey: .sequenceGeneration) ?? d.sequenceGeneration
@@ -216,8 +255,113 @@ struct PoCState: Codable {
         profileExpiration = try c.decodeIfPresent(Date.self, forKey: .profileExpiration)
         bedtimeReminderOn = try c.decodeIfPresent(Bool.self, forKey: .bedtimeReminderOn) ?? d.bedtimeReminderOn
         bedtimeMinutes = try c.decodeIfPresent(Int.self, forKey: .bedtimeMinutes) ?? d.bedtimeMinutes
+        armedAt = try c.decodeIfPresent(Date.self, forKey: .armedAt)
+        morningEnabled = try c.decodeIfPresent(Bool.self, forKey: .morningEnabled) ?? d.morningEnabled
+        homeLatitude = try c.decodeIfPresent(Double.self, forKey: .homeLatitude)
+        homeLongitude = try c.decodeIfPresent(Double.self, forKey: .homeLongitude)
+        homeAccuracy = try c.decodeIfPresent(Double.self, forKey: .homeAccuracy)
+        homeRadius = try c.decodeIfPresent(Int.self, forKey: .homeRadius) ?? d.homeRadius
+        departOffsetMinutes = try c.decodeIfPresent(Int.self, forKey: .departOffsetMinutes) ?? d.departOffsetMinutes
+        departMinutes = try c.decodeIfPresent(Int.self, forKey: .departMinutes)
+        departAt = try c.decodeIfPresent(Date.self, forKey: .departAt)
+        checkIntervalMinutes = try c.decodeIfPresent(Int.self, forKey: .checkIntervalMinutes) ?? d.checkIntervalMinutes
+        responseSeconds = try c.decodeIfPresent(Int.self, forKey: .responseSeconds) ?? d.responseSeconds
+        lateCapMinutes = try c.decodeIfPresent(Int.self, forKey: .lateCapMinutes) ?? d.lateCapMinutes
+        floorCheckEnabled = try c.decodeIfPresent(Bool.self, forKey: .floorCheckEnabled) ?? d.floorCheckEnabled
+        floorDropMeters = try c.decodeIfPresent(Int.self, forKey: .floorDropMeters) ?? d.floorDropMeters
+        morning = try? c.decodeIfPresent(MorningSession.self, forKey: .morning)
+        weatherLatitude = try c.decodeIfPresent(Double.self, forKey: .weatherLatitude)
+        weatherLongitude = try c.decodeIfPresent(Double.self, forKey: .weatherLongitude)
+        heatTolerance = (try? c.decodeIfPresent(HeatTolerance.self, forKey: .heatTolerance)) ?? d.heatTolerance
+        weatherUntilHour = try c.decodeIfPresent(Int.self, forKey: .weatherUntilHour) ?? d.weatherUntilHour
+        wakeSpeechOn = try c.decodeIfPresent(Bool.self, forKey: .wakeSpeechOn) ?? d.wakeSpeechOn
+        cwaKey = try c.decodeIfPresent(String.self, forKey: .cwaKey) ?? d.cwaKey
+        cwaDataset = try c.decodeIfPresent(String.self, forKey: .cwaDataset)
+        cwaCounty = try c.decodeIfPresent(String.self, forKey: .cwaCounty)
+        cwaTown = try c.decodeIfPresent(String.self, forKey: .cwaTown)
         lastUpdated = try c.decodeIfPresent(Date.self, forKey: .lastUpdated) ?? d.lastUpdated
     }
+}
+
+// MARK: - 早晨階段（掃碼後到出門）
+
+/// 掃碼成功後到離家之間的狀態。全力響鈴一律由 App 確認在家後才排（不預排），
+/// 所以 App 被殺掉時只會少響，不會在外面響。
+struct MorningSession: Codable {
+    var startedAt: Date
+    var baseDepartAt: Date          // 原本的出門時間
+    var lateMinutes: Int = 0        // 遲到按鈕累計延後
+    var departHandled: Bool = false // 出門時間的檢查做過了
+    var nextCheckAt: Date           // 下一次清醒確認
+    var code: String                // 這次要輸入的 2 位數
+    var ringing: Bool = false       // 早晨階段的全力響鈴中（phase 會是 armed/buffer）
+    var ringKind: String? = nil     // 響鈴原因（顯示用）
+    var baselinePressure: Double? = nil // 掃碼時（在家）的氣壓（kPa）
+    var passed: Int = 0
+    var failed: Int = 0             // 沒在時間內回應的次數
+    var skippedNotHome: Int = 0     // 該響但不確定在家而沒響的次數
+    var intervalSeconds: Int
+    var responseSeconds: Int
+    var lateCapMinutes: Int
+    var isTest: Bool = false
+
+    init(startedAt: Date, baseDepartAt: Date, nextCheckAt: Date,
+         intervalSeconds: Int, responseSeconds: Int, lateCapMinutes: Int, isTest: Bool) {
+        self.startedAt = startedAt
+        self.baseDepartAt = baseDepartAt
+        self.nextCheckAt = nextCheckAt
+        self.code = MorningSession.newCode()
+        self.intervalSeconds = intervalSeconds
+        self.responseSeconds = responseSeconds
+        self.lateCapMinutes = lateCapMinutes
+        self.isTest = isTest
+    }
+
+    var departAt: Date { baseDepartAt.addingTimeInterval(TimeInterval(lateMinutes * 60)) }
+    /// 出門時間後最多再持續多久（沒離家也結束，避免整天卡著）
+    var endsAt: Date { departAt.addingTimeInterval(isTest ? 600 : 3600) }
+    var deadline: Date { nextCheckAt.addingTimeInterval(TimeInterval(responseSeconds)) }
+
+    static func newCode() -> String { String(Int.random(in: 10...99)) }
+}
+
+extension PoCState {
+    var hasHome: Bool { homeLatitude != nil && homeLongitude != nil }
+
+    /// 鬧鐘之後第一個符合選好出門時間的時刻；沒選過就用鬧鐘後 N 分
+    func departure(after alarm: Date) -> Date {
+        guard let minutes = departMinutes else {
+            return alarm.addingTimeInterval(TimeInterval(departOffsetMinutes * 60))
+        }
+        let calendar = Calendar.current
+        let parts = DateComponents(hour: minutes / 60, minute: minutes % 60)
+        return calendar.nextDate(after: alarm, matching: parts, matchingPolicy: .nextTime)
+            ?? alarm.addingTimeInterval(TimeInterval(departOffsetMinutes * 60))
+    }
+
+    /// 早晨階段的全力響鈴結束（掃碼成功或確定不在家），排下一次清醒確認
+    mutating func finishMorningRing(now: Date = Date()) {
+        guard var m = morning else { return }
+        m.ringing = false
+        m.ringKind = nil
+        m.nextCheckAt = now.addingTimeInterval(TimeInterval(m.intervalSeconds))
+        m.code = MorningSession.newCode()
+        morning = m
+    }
+}
+
+/// App 在啟動時設定；Widget 程序裡是 nil。
+enum MorningHooks {
+    /// 早晨階段要全力響之前問 App：現在確定在家嗎？
+    static var canRingNow: (() async -> Bool)?
+}
+
+/// 鬧鐘聲音的共用常數（App、Widget、Intent 都會用到）
+enum AlarmSound {
+    /// 系統預設鈴聲（AlarmKit `.default`）
+    static let systemDefault = "default"
+    /// 預設選最刺耳的內建音；也是 App 警報聲在「系統預設」或檔案遺失時的替代
+    static let defaultChoice = "wake_scream.wav"
 }
 
 enum Store {

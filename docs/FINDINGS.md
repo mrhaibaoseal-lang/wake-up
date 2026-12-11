@@ -17,7 +17,8 @@
 | 鬧鐘音量是**鈴聲音量**，App 無法調整 | 📄（Apple DTS 回覆，論壇 813519） | 使用者已關「使用按鈕調整」，音量鍵改不到鈴聲音量 |
 | 一次排幾百顆、一晚上反覆排兩千多顆後，曾出現排好卻延遲很久才響 | 🧪 | 不要大量排程；保底只排 1 顆 |
 | `cancel(id:)` 對已經不存在的鬧鐘會丟 `Code=0` 錯誤（兩個取消動作同時跑） | 🧪 | 無害，但要避免同時重排 |
-| 自訂鈴聲 `.named("wake_alarm.wav")` 能不能正常播放 | ❓ | build 17 起使用，待實測；不行就在進階設定切回預設 |
+| 自訂鈴聲 `.named("wake_alarm.wav")` 能不能正常播放 | ❓ | build 17 起使用，待實測；不行就在「鬧鐘聲音」選系統預設 |
+| `.named()` 要寫完整檔名含副檔名；檔案要在 App bundle 或 App 的 `Library/Sounds`，30 秒以內。論壇有人回報 Library/Sounds 的檔案會退回預設鈴聲（iOS 26 beta） | 📄（論壇 836432、798140、802620） | 匯入的鈴聲放 Library/Sounds，iOS 27 上能不能播待實測；不能的話 App 警報聲仍會播匯入的聲音 |
 
 ## 背景執行與音訊
 
@@ -62,3 +63,10 @@
 - [AlarmKit only triggers a short vibration when the screen is on（808260）](https://developer.apple.com/forums/thread/808260)
 - [Is there any way to control alarm volume independently when using AlarmKit?（813519）](https://developer.apple.com/forums/thread/813519)
 - [Use Guided Access on iPhone or iPad（Apple Support）](https://support.apple.com/en-us/ht202612)
+
+## 中央氣象署開放資料（2026-11 實測）
+
+- 鄉鎮未來 3 天預報：每縣市一份 `F-D0047-001`～`085`（間隔 4），用 `LocationName=大安區` 篩鄉鎮、`ElementName=溫度,體感溫度,...` 篩欄位（逗號分隔可用）。
+- 溫度、體感溫度每小時一筆（`DataTime`）；風速每 3 小時（m/s）；`3小時降雨機率`、`天氣現象` 是區間（`StartTime`/`EndTime`）。值全部是字串。沒有雨量、沒有即時觀測。
+- `F-D0047-093` 可一次查多個縣市資料集，但**一次最多 5 個** `locationId`；回傳每個鄉鎮的 `Latitude`/`Longitude`，`Dataid` 是 `D0047-061`（少了 `F-`）。全台 368 個鄉鎮。
+- 授權碼錯誤回 HTTP 401 `Authorization key is not correct.`
