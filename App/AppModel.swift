@@ -108,6 +108,7 @@ final class AppModel {
         checkPendingScan()
         startPendingWatchers()
         BedtimeReminder.reschedule()
+        Task { await UnlockSignal.flush() }  // 補送上次沒送出去的起床訊號
     }
 
     // MARK: 睡前提醒
@@ -359,6 +360,8 @@ final class AppModel {
         unlockError = nil
         Log.write("✅ \(source) 驗證成功，鬧鐘解除")
         refresh()
+        // 鬧鐘已經解除後才送起床訊號（只送時間、背景執行，失敗也不影響任何東西）
+        UnlockSignal.record(state.verifiedAt ?? Date())
     }
 
     // MARK: QR

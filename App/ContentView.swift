@@ -410,6 +410,8 @@ struct AdvancedView: View {
                 Text("鬧鐘響時以這裡選的方式為主，另一種有設定的話也能用來解除（響鈴畫面有「改用」按鈕）。左滑可刪除標籤。")
             }
 
+            UnlockSignalSection(locked: model.locked)
+
             Section("狀態") {
                 LabeledContent("階段", value: model.state.phase.title)
                 LabeledContent("引導使用模式", value: model.guidedAccessOn ? "已開啟" : "未開啟")
