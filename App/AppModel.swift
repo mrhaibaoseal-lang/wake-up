@@ -55,6 +55,12 @@ final class AppModel {
     @ObservationIgnored private var refreshing = false
     var keepAliveRunning = false
 
+    // 天氣
+    var weather: WeatherReport? = WeatherService.loadCached()
+    var weatherLoading = false
+    var weatherError: String?
+    @ObservationIgnored private let locationOnce = LocationOnce()
+
     init() {
         startRefresher()
     }
@@ -114,6 +120,57 @@ final class AppModel {
         startPendingWatchers()
         BedtimeReminder.reschedule()
         Task { await UnlockSignal.flush() }  // 補送上次沒送出去的起床訊號
+        // 起床後打開 App：天氣超過 30 分鐘就更新
+        if !locked, (weather?.fetchedAt.timeIntervalSinceNow ?? -.infinity) < -1800 {
+            updateWeather(reason: "打開 App")
+        }
+    }
+
+    // MARK: 天氣
+
+    func updateWeather(reason: String, minInterval: TimeInterval = 60) {
+        guard state.weatherLatitude != nil, !weatherLoading else { return }
+        weatherLoading = true
+        Task {
+            if let report = await WeatherService.refresh(reason: reason, minInterval: minInterval) {
+                weather = report
+                weatherError = nil
+            } else {
+                // 跳過（剛抓過）或失敗：改用快取（上膛時在背景抓的也會在這裡讀到）
+                weather = WeatherService.loadCached() ?? weather
+                if reason == "手動" { weatherError = "沒有更新成功，顯示的是上次的資料" }
+            }
+            weatherLoading = false
+        }
+    }
+
+    /// 用目前位置當天氣位置（只抓一次）
+    func setWeatherLocationFromGPS() {
+        guard !weatherLoading else { return }
+        weatherLoading = true
+        weatherError = nil
+        Task {
+            do {
+                let location = try await locationOnce.request()
+                let lat = (location.coordinate.latitude * 100).rounded() / 100
+                let lon = (location.coordinate.longitude * 100).rounded() / 100
+                state = Store.update {
+                    $0.weatherLatitude = lat
+                    $0.weatherLongitude = lon
+                }
+                Log.write("📍 天氣位置已設定")
+                weatherLoading = false
+                updateWeather(reason: "設定位置", minInterval: 0)
+            } catch {
+                weatherError = error.localizedDescription
+                Log.write("⚠️ 定位失敗：\(error.localizedDescription)")
+                weatherLoading = false
+            }
+        }
+    }
+
+    func setHeatTolerance(_ value: HeatTolerance) {
+        state = Store.update { $0.heatTolerance = value }
     }
 
     // MARK: 睡前提醒
@@ -173,6 +230,14 @@ final class AppModel {
             await MorningController.shared.tick()
             let after = Store.load()
             if after.lastUpdated != state.lastUpdated { state = after }
+        }
+
+        // 鬧鐘前 30 分鐘抓一次最新天氣（整晚背景保活中，網路可用）
+        if latest.phase.missionPending, let alarm = latest.alarmDate {
+            let preAlarm = alarm.addingTimeInterval(-1800)
+            if Date() >= preAlarm, (weather?.fetchedAt ?? .distantPast) < preAlarm {
+                updateWeather(reason: "鬧鐘前")
+            }
         }
 
         guard latest.phase.missionPending, latest.refreshSeconds > 0,
@@ -284,6 +349,7 @@ final class AppModel {
             $0.departAt = $0.departure(after: Date().addingTimeInterval(seconds))
         }
         Log.write("🎯 上膛（\(source)）出門時間 \(armed.departAt.map { MorningController.clock.string(from: $0) } ?? "—")")
+        Task { await WeatherService.refresh(reason: "上膛") }
         SleepStore.startNight(armedAt: Date(), alarmAt: armed.alarmDate ?? Date().addingTimeInterval(seconds))
         await AlarmController.scheduleSequence(startIn: seconds, reason: "上膛")
         await BedtimeReminder.rescheduleNow()
@@ -419,6 +485,7 @@ final class AppModel {
         if !morningRing {
             UnlockSignal.record(state.verifiedAt ?? Date())
         }
+        updateWeather(reason: "起床", minInterval: 0)
     }
 
     // MARK: QR

@@ -155,6 +155,9 @@ enum Phase: String, Codable {
 enum UnlockMethod: String, Codable {
     case qr
     case nfc
+
+    /// 畫面文字用：「掃 QR Code」「感應 NFC 卡片」
+    var actionText: String { self == .qr ? "掃 QR Code" : "感應 NFC 卡片" }
 }
 
 struct PoCState: Codable {
@@ -201,6 +204,10 @@ struct PoCState: Codable {
     var floorDropMeters: Int = 8       // 比掃碼時低幾公尺算樓下
     var morning: MorningSession? = nil // 進行中的早晨階段
 
+    var weatherLatitude: Double? = nil   // 天氣位置（只存在手機，四捨五入到小數 2 位約 1 公里）
+    var weatherLongitude: Double? = nil
+    var heatTolerance: HeatTolerance = .hot // 穿衣體質（使用者怕熱）
+    var weatherUntilHour: Int = 22          // 穿衣建議考慮到幾點
     var lastUpdated: Date = Date()
 
     init() {}
@@ -258,6 +265,10 @@ struct PoCState: Codable {
         floorCheckEnabled = try c.decodeIfPresent(Bool.self, forKey: .floorCheckEnabled) ?? d.floorCheckEnabled
         floorDropMeters = try c.decodeIfPresent(Int.self, forKey: .floorDropMeters) ?? d.floorDropMeters
         morning = try? c.decodeIfPresent(MorningSession.self, forKey: .morning)
+        weatherLatitude = try c.decodeIfPresent(Double.self, forKey: .weatherLatitude)
+        weatherLongitude = try c.decodeIfPresent(Double.self, forKey: .weatherLongitude)
+        heatTolerance = (try? c.decodeIfPresent(HeatTolerance.self, forKey: .heatTolerance)) ?? d.heatTolerance
+        weatherUntilHour = try c.decodeIfPresent(Int.self, forKey: .weatherUntilHour) ?? d.weatherUntilHour
         lastUpdated = try c.decodeIfPresent(Date.self, forKey: .lastUpdated) ?? d.lastUpdated
     }
 }
