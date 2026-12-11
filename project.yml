@@ -46,6 +46,21 @@ targets:
         com.apple.developer.usernotifications.time-sensitive: true
     dependencies:
       - target: WakeUpWidget
+    scheme:
+      testTargets: [WakeUpTests]
+  # 純邏輯單元測試（CI 在 iOS 模擬器跑，見 .github/workflows/build-ipa.yml 的 test job）
+  WakeUpTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: WakeUp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.calcite3909.scorpio3556.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/WakeUp.app/WakeUp
+        BUNDLE_LOADER: $(TEST_HOST)
   WakeUpWidget:
     type: app-extension
     platform: iOS

@@ -12,9 +12,10 @@ on:
 permissions:
   contents: write
 
-# 新的 push 進來就取消還在跑的舊編譯，避免舊版蓋掉新版
+# 同一個分支有新的 push 就取消還在跑的舊編譯（main 上避免舊版蓋掉新版）。
+# 分組依分支：開發分支的檢查不會取消 main 的發佈。
 concurrency:
-  group: build-ipa
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -22,7 +23,42 @@ env:
   HOMEBREW_NO_INSTALL_CLEANUP: "1"
   HOMEBREW_NO_ANALYTICS: "1"
 
+# 每個分支都會「測試＋打包」當作檢查；只有 main 會發佈到 Feather 來源（poc-latest）。
+# 開發分支不能覆蓋使用者手機上那個來源（以前就因為這樣，main 的新版蓋掉了分支上的出門判斷）。
 jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          XC=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          echo "Using $XC"
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Unit tests (iOS Simulator)
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          c = [(rt, d) for rt, ds in devices.items() if ".iOS-" in rt for d in ds if d["name"].startswith("iPhone")]
+          c.sort(key=lambda t: [int(x) for x in t[0].rsplit("iOS-", 1)[1].split("-")])
+          print(c[-1][1]["udid"] if c else "")
+          ')
+          if [ -z "$UDID" ]; then echo "找不到 iPhone 模擬器"; xcrun simctl list devices available; exit 1; fi
+          echo "Simulator: $UDID"
+          xcodebuild test -project WakeUp.xcodeproj -scheme WakeUp \
+            -configuration Debug -destination "id=$UDID" \
+            CODE_SIGNING_ALLOWED=NO
+
   build:
     runs-on: macos-26
     timeout-minutes: 30
@@ -64,10 +100,24 @@ jobs:
           path: out/WakeUp-unsigned.ipa
           retention-days: 14
 
+  publish:
+    # 只有 main（push 或在 main 上手動執行）才覆蓋 Feather 來源；測試沒過就不發佈
+    if: github.ref == 'refs/heads/main'
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
       # 固定網址，手機 Safari 不用登入就能下載：
       # https://github.com/${{ github.repository }}/releases/download/poc-latest/WakeUp-unsigned.ipa
       # Feather 來源（AltStore 格式）：
       # https://github.com/${{ github.repository }}/releases/download/poc-latest/source.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: WakeUp-unsigned-ipa
+          path: out
+
       - name: Generate Feather source
         env:
           REPO: ${{ github.repository }}

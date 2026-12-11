@@ -61,19 +61,20 @@ idle ──上膛──▶ armed ──打開掃描──▶ buffer ──掃到
 | 檔案 | 職責 |
 |---|---|
 | `project.yml` | XcodeGen 設定：Bundle ID、Info.plist、entitlements、背景音訊、圖示 |
-| `.github/workflows/build-ipa.yml` | 編譯未簽名 IPA、產生 Feather `source.json`、上傳到 Release `poc-latest` |
+| `.github/workflows/build-ipa.yml` | 三個 job：`test`（iOS 模擬器跑 `WakeUpTests`）、`build`（未簽名 IPA → artifact）、`publish`（**只有 main**，且 test、build 都過：產生 Feather `source.json`、上傳到 Release `poc-latest`）。開發分支只檢查不發佈 |
+| `Tests/WakeUpTests.swift` | 純邏輯單元測試（hosted，`@testable import WakeUp`）：`HomeCheck.evaluate`、`PoCState` 舊資料解碼、`departure(after:)`、`nextOccurrence`、`missionPending` |
 | `Shared/Shared.swift` | `ProvisioningInfo`（讀 embedded.mobileprovision）、`AppGroup`（自動挑可用群組）、`Log`、`Phase`、`PoCState`（容錯解碼）、`Store`、`CrossProcess`（Darwin 通知） |
 | `Shared/AlarmSupport.swift` | `AlarmController`（排程、取消、世代、解除）、`StopAlarmIntent`、`GoScanIntent` |
 | `App/WakeUpApp.swift` | App 入口、`AppDelegate`、前景／背景切換 |
 | `App/AppModel.swift` | 主要邏輯：上膛（`performArm` 給 App 與捷徑共用）、刷新迴圈（每 2 秒）、保活與警報聲開關、引導模式偵測、掃描緩衝、驗證、QR、NFC |
-| `App/ContentView.swift` | 底部分頁：鬧鐘 `AlarmTab`（上膛、睡前檢查；解除後顯示密碼＋天氣）、天氣 `WeatherTab`（天氣卡＋天氣設定）、睡眠、設定 `SettingsTab`（解鎖方式、QR、NFC、引導模式密碼、睡前提醒、鬧鐘聲音、進階 `AdvancedView`、記錄 `LogView`）。QR 掃描與顯示的 sheet 掛在最外層。上膛中 `ArmedView` 蓋在分頁列之上、分頁列隱藏並切回鬧鐘頁 |
+| `App/ContentView.swift` | 底部分頁：鬧鐘 `AlarmTab`（上膛、睡前檢查；解除後顯示密碼＋天氣）、天氣 `WeatherTab`（天氣卡＋天氣設定）、睡眠、設定 `SettingsTab`（解鎖方式、QR、NFC、引導模式密碼、睡前提醒、鬧鐘聲音、進階 `AdvancedView`、記錄 `LogView`）。QR 掃描與顯示的 sheet 掛在最外層。上膛中 `ArmedView` 蓋在分頁列之上、分頁列隱藏並切回鬧鐘頁（條件是 `showArmedOverlay`＝上膛／響鈴中；早晨階段沒在響時畫面照常可用）。早晨階段：鬧鐘頁最上面是 `MorningCard`、上膛卡片有出門時間；清醒確認到了自動切回鬧鐘頁。設定分頁上鎖時只停用可編輯區塊，「起床到出門」「鬧鐘聲音」「進階」「記錄」仍可進入（子頁自己上鎖） |
 | `App/SleepStore.swift` | `NightRecord`、`SleepStore`（App Group 的 `nights.json`，留 60 天）、`SleepStats`（本週時數、每天長條、起床速度、連續天數） |
 | `App/BedtimeReminder.swift` | 睡前提醒：一次排未來 7 天的 `bedtime-yyyyMMdd` 單次 Time Sensitive 通知；已上膛就跳過鬧鐘前那則。回前景、上膛、重置、驗證、改設定時重排（`NotificationBurst.clear()` 會清掉全部通知，所以要在它之後重排） |
 | `App/WakeIntents.swift` | `ArmAlarmIntent`（捷徑／Siri 上膛，參數時、分；**missionPending 時拒絕**「鬧鐘進行中，不能改時間」；沒有 QR 也拒絕）、`WakeShortcuts`（片語「用起床設鬧鐘」「起床上膛」） |
 | `Shared/CWAWeather.swift` | 中央氣象署鄉鎮預報：依天氣位置找最近鄉鎮（F-D0047-093，5 次請求，結果存在 `cwaDataset/cwaCounty/cwaTown`），再抓該縣市資料集；氣象署天氣代碼轉 WMO |
 | `Shared/Weather.swift` | 天氣：`WeatherService`（有授權碼先用氣象署，失敗或沒填改用 Open-Meteo；快取在 App Group `weather.json`；同時只抓一次、間隔至少 60 秒）、`WeatherAdvice`（穿衣與帶傘規則）、`HeatTolerance`、WMO 天氣代碼對照 |
 | `App/LocationOnce.swift` | 只抓一次目前位置（設定天氣位置用），不持續定位 |
-| `App/WakeSpeech.swift` | 解鎖成功後的語音播報（AVSpeechSynthesizer，zh-TW 最高品質的聲音，.playback 不受靜音鍵影響） |
+| `App/WakeSpeech.swift` | 解鎖成功後的語音播報（AVSpeechSynthesizer，zh-TW 最高品質的聲音，.playback 不受靜音鍵影響）。早晨階段的響鈴掃碼不重唸；播完時保活還在跑就把 audio session 改回保活的 `.playback + .mixWithOthers` |
 | `App/WeatherCard.swift` | 主畫面的天氣卡（未上膛時顯示；掃碼成功後在密碼卡下面） |
 | `App/SleepView.swift` | 「睡眠」分頁（Swift Charts）。睡眠資料只在 App，不放小工具 |
 | `App/ArmedView.swift` | 上膛後蓋住整個畫面：全黑夜間畫面／響鈴畫面；`VolumeForcer`、`ScreenDimmer` |
