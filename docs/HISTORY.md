@@ -233,3 +233,16 @@
 - 起床 App 用獨立的「寫入權杖」（ltw_，只能送解鎖事件），Muse 用另一把「讀取權杖」（ltr_，只能讀解鎖狀態），都不是 LazyTodo 的 App token；權杖存 Keychain，這個公開 repo 裡沒有網址或權杖。
 - 同日 Muse 寫了交接規格（使用者轉來）：事件帶事件 ID（UUID）、ISO 8601 含時區的解鎖時間、Asia/Taipei 日期；同一天冪等；重試不重複；要能送測試事件。都照做：每筆事件一個 UUID，重送用同一個；設定頁「送測試事件」送 test=true，Worker 另外存、不影響真正的今天。
 
+## 26. 四個分支一起救回 main（12/11）
+
+- 問題：打包流程在 main 和任何 `claude/**` 分支 push 時都會覆蓋同一個 Feather 來源。出門判斷（`claude/project-thread-cgn3nu`，build 40–43）、更強的鈴聲（`nice-allen-m9hrdz`）、天氣卡（`ecstatic-edison-w91xdu`）、四分頁改版（`magical-franklin-20epmc`）都沒合進 main，之後 build 44 起從 main 打包，就把出門判斷蓋掉了。使用者要求「全部都一起救」。
+- 依序合併到 `claude/affectionate-knuth-xtqk09`：出門判斷 → 鈴聲 → 天氣卡 → 四分頁（它本來就包含鈴聲和天氣卡，另外多了氣象署天氣、語音播報）。原則：出門判斷、鬧鐘強度完整保留，只合併不改行為，門檻和距離都沒動。
+- 合併後核對：`Morning.swift`、`MorningView.swift`、`WakeIntents.swift`、`ArmedView.swift`、`WakeUpApp.swift` 與 cgn3nu 完全相同；`AlarmSupport` 只多了鈴聲選擇、`TerminationGuard` 只改通知文字（跟著解鎖方式）；`KeepAlive` 與鈴聲分支相同。
+- 合併時處理的衝突與語意問題：
+  - `project.yml` 自動合併出兩個 `NSLocationWhenInUseUsageDescription`，保留出門判斷的說明文字。
+  - 四分頁版用 `locked` 隱藏分頁列；出門判斷把 `locked` 擴大到早晨階段，所以分頁列與 `ArmedView` 改用 `showArmedOverlay`（跟出門判斷一致），早晨階段才看得到 2 位數輸入。清醒確認到了自動切回鬧鐘頁。
+  - 設定分頁上鎖時只停用可編輯區塊，「起床到出門」「鬧鐘聲音」「進階」「記錄」仍能進入（子頁自己上鎖），早晨階段也能分享記錄。
+  - 早晨階段的響鈴掃碼也會走 `verifySuccess`：不再重送起床訊號、不再重唸天氣。
+  - 語音播報播完後，如果早晨階段保活還在跑，把 audio session 改回保活的 `.playback + .mixWithOthers`。
+- 打包流程改成：每個分支都測試＋打包當檢查，**只有 main 發佈到 Feather**，而且要單元測試通過。新增 `WakeUpTests`（iOS 模擬器）測 `HomeCheck.evaluate`、舊資料解碼、`departure(after:)`、`nextOccurrence`。
+
