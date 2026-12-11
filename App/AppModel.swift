@@ -133,6 +133,7 @@ final class AppModel {
         weatherLoading = true
         Task {
             if let report = await WeatherService.refresh(reason: reason, minInterval: minInterval) {
+                state = Store.load()   // 氣象署鄉鎮可能剛找到
                 weather = report
                 weatherError = nil
             } else {
@@ -157,6 +158,9 @@ final class AppModel {
                 state = Store.update {
                     $0.weatherLatitude = lat
                     $0.weatherLongitude = lon
+                    $0.cwaDataset = nil   // 位置換了，氣象署鄉鎮要重新找
+                    $0.cwaCounty = nil
+                    $0.cwaTown = nil
                 }
                 Log.write("📍 天氣位置已設定")
                 weatherLoading = false
@@ -486,6 +490,23 @@ final class AppModel {
             UnlockSignal.record(state.verifiedAt ?? Date())
         }
         updateWeather(reason: "起床", minInterval: 0)
+        // 早晨階段的響鈴掃碼不重唸天氣
+        if state.wakeSpeechOn && !morningRing {
+            Task {
+                // 等警報聲停乾淨、最新天氣抓完（最多約 5 秒，抓不到就用鬧鐘前那份）
+                try? await Task.sleep(for: .seconds(1))
+                for _ in 0..<20 where weatherLoading {
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+                speakWeather()
+            }
+        }
+    }
+
+    /// 唸一段很短的天氣（解鎖成功後自動、或按天氣卡上的喇叭）
+    func speakWeather() {
+        WakeSpeech.shared.speak(WakeSpeech.text(report: weather, untilHour: state.weatherUntilHour,
+                                                tolerance: state.heatTolerance))
     }
 
     // MARK: QR
