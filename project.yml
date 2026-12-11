@@ -31,7 +31,10 @@ targets:
         NSPhotoLibraryAddUsageDescription: 把你的解鎖 QR Code 存到相簿，拿去列印。
         com.apple.developer.nfc.readersession.iso7816.select-identifiers: [D2760000850101]
         NSSupportsLiveActivities: true
-        UIBackgroundModes: [audio]
+        NSLocationWhenInUseUsageDescription: 起床後判斷你還在不在家：只有確定在家才會全力響鈴，離開家就自動結束。
+        NSLocationAlwaysAndWhenInUseUsageDescription: 起床到出門這段時間在背景判斷你在不在家：在家才全力響鈴，離開家自動結束。請選「永遠」。
+        NSMotionUsageDescription: 用氣壓計判斷你是不是已經下樓，下樓後就不會全力響鈴。
+        UIBackgroundModes: [audio, location]
         CFBundleURLTypes:
           - CFBundleURLName: wakeup
             CFBundleURLSchemes: [wakeup]

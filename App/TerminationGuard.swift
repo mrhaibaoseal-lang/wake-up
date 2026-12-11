@@ -12,7 +12,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 enum TerminationGuard {
     static func handle() {
         let state = Store.load()
+        if state.morning != nil && !state.phase.missionPending {
+            Log.write("💀 早晨階段中 App 被滑掉：之後的清醒確認只剩通知，不會全力響")
+        }
         guard state.phase.missionPending else { return }
+        if state.morning?.ringing == true {
+            let home = MainActor.assumeIsolated { MorningController.shared.isHomeNow() }
+            guard home else {
+                Log.write("💀 早晨響鈴中 App 被滑掉，不確定在家 → 不排備援")
+                return
+            }
+        }
         Log.write("💀 App 在上膛中被滑掉 → 啟動備援")
 
         // 1. 通知連發（最快，先排）

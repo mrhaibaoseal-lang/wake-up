@@ -7,6 +7,8 @@ struct NightRecord: Codable, Identifiable {
     var alarmAt: Date          // 預定響的時間
     var verifiedAt: Date? = nil
     var rearmCount: Int = 0
+    var departedAt: Date? = nil      // 早晨階段偵測到離家的時間
+    var morningFailed: Int? = nil    // 早晨階段清醒確認沒回應次數
 
     /// 有效的睡眠時數（1～16 小時之外視為無效，例如快速測試）
     var sleepHours: Double? {
@@ -66,6 +68,15 @@ enum SleepStore {
             guard let index = list.lastIndex(where: { $0.verifiedAt == nil }) else { return }
             list[index].verifiedAt = verifiedAt
             list[index].rearmCount = rearmCount
+        }
+    }
+
+    /// 早晨階段結束：記在最近一筆已起床的紀錄
+    static func recordMorning(departedAt: Date?, failed: Int) {
+        modify { list in
+            guard let index = list.lastIndex(where: { $0.verifiedAt != nil }) else { return }
+            list[index].departedAt = departedAt
+            list[index].morningFailed = failed
         }
     }
 
