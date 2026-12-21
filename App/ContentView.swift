@@ -127,6 +127,12 @@ struct ContentView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .alert("⚠️ 沒有上膛成功", isPresented: Binding(get: { model.armProblem != nil },
+                                                   set: { if !$0 { model.armProblem = nil } })) {
+            Button("知道了") { model.armProblem = nil }
+        } message: {
+            Text("現在沒有鬧鐘。\(model.armProblem ?? "")")
+        }
         .onChange(of: model.locked, initial: true) { _, locked in
             if locked { tab = .alarm }
         }
@@ -180,7 +186,7 @@ struct AlarmTab: View {
             VStack(spacing: 16) {
                 PageHeader(title: "起床",
                            subtitle: "走到\(model.state.scanLocation)\(model.state.unlockMethod.actionText)才會停")
-                if model.state.morning != nil && model.state.phase == .verified {
+                if model.state.morning != nil && !model.state.phase.missionPending {
                     MorningCard()
                 }
                 // 早上解除後：密碼、天氣放最上面
@@ -288,6 +294,9 @@ struct AlarmTab: View {
         let alarm = AppModel.nextOccurrence(of: alarmTime)
         let gap = max(0, Int(model.state.departure(after: alarm).timeIntervalSince(alarm) / 60))
         let text = gap >= 60 ? "\(gap / 60) 小時\(gap % 60 > 0 ? " \(gap % 60) 分" : "")" : "\(gap) 分"
+        if model.state.departMinutes != nil && model.state.chosenDeparture(after: alarm) == nil {
+            return "上次選的出門時間不適合這個鬧鐘（要在鬧鐘後 6 小時內），先用鬧鐘後 \(text)。到時還在家會全力響。"
+        }
         return "鬧鐘後 \(text)。到時還在家會全力響。"
     }
 
@@ -314,6 +323,10 @@ struct AlarmTab: View {
                          ok: model.state.hasHome)
                 CheckRow(title: "定位權限", detail: LocationService.shared.statusText,
                          ok: LocationService.shared.isAlways && !LocationService.shared.reducedAccuracy)
+                if model.state.floorCheckEnabled {
+                    CheckRow(title: "動作與健身權限", detail: AltitudeService.shared.authorized ? "已允許" : "未允許",
+                             ok: AltitudeService.shared.authorized)
+                }
             }
             Text("上膛後：連按三下側邊按鈕 → 開始引導使用模式 → 插電")
                 .font(.caption)

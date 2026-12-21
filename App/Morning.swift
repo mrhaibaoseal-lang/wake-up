@@ -135,6 +135,8 @@ final class AltitudeService {
     private(set) var pressureAt: Date?
 
     var available: Bool { CMAltimeter.isRelativeAltitudeAvailable() }
+    /// 「動作與健身」權限：沒有就讀不到樓層，早晨階段一律不響
+    var authorized: Bool { CMAltimeter.authorizationStatus() == .authorized }
 
     /// 2 分鐘內的讀數才算數
     var freshPressure: Double? {
@@ -200,12 +202,28 @@ enum HomeCheck {
     /// 定位超過這麼久沒更新就當作不確定
     static let maxAge: TimeInterval = 60
 
-    static func evaluate(_ state: PoCState, location: CLLocation?, pressure: Double?, baseline: Double?) -> HomeReading {
+    /// - needsFloor: 早晨階段用。開了樓層判斷卻沒有氣壓讀數時，GPS 分不出大廳和家裡，所以算不確定
+    static func evaluate(_ state: PoCState, location: CLLocation?, pressure: Double?, baseline: Double?,
+                         needsFloor: Bool = false) -> HomeReading {
         guard let lat = state.homeLatitude, let lon = state.homeLongitude else {
             return HomeReading(status: .unknown, detail: "沒設定家的位置")
         }
+        var drop: Double?
+        var floorText = ""
+        if state.floorCheckEnabled {
+            if let pressure, let baseline {
+                let change = AltitudeService.heightChange(from: baseline, to: pressure)
+                drop = -change
+                floorText = String(format: "，樓層 %+.1fm", change)
+            } else if needsFloor {
+                floorText = "，沒有樓層讀數"
+            }
+        }
+        // 電梯和大廳常常收不到 GPS：氣壓計說下樓了就算下樓，不用等定位
+        let isDown = drop.map { $0 >= Double(state.floorDropMeters) } ?? false
+
         guard let location, location.horizontalAccuracy >= 0 else {
-            return HomeReading(status: .unknown, detail: "還沒有定位")
+            return HomeReading(status: isDown ? .downstairs : .unknown, detail: "還沒有定位" + floorText)
         }
         let age = Date().timeIntervalSince(location.timestamp)
         let distance = location.distance(from: CLLocation(latitude: lat, longitude: lon))
@@ -213,20 +231,15 @@ enum HomeCheck {
         let radius = Double(state.homeRadius)
         var detail = "距離 \(Int(distance))m ±\(Int(accuracy))m"
         if age > 5 { detail += "，\(Int(age)) 秒前" }
+        detail += floorText
 
-        var drop: Double?
-        if state.floorCheckEnabled, let pressure, let baseline {
-            let change = AltitudeService.heightChange(from: baseline, to: pressure)
-            drop = -change
-            detail += String(format: "，樓層 %+.1fm", change)
-        }
-
-        guard age <= maxAge else { return HomeReading(status: .unknown, detail: detail) }
-        if distance - accuracy > radius && accuracy <= 300 {
+        if age <= maxAge && distance - accuracy > radius && accuracy <= 300 {
             return HomeReading(status: .away, detail: detail)
         }
-        if let drop, drop >= Double(state.floorDropMeters) {
-            return HomeReading(status: .downstairs, detail: detail)
+        if isDown { return HomeReading(status: .downstairs, detail: detail) }
+        guard age <= maxAge else { return HomeReading(status: .unknown, detail: detail) }
+        if needsFloor && state.floorCheckEnabled && drop == nil {
+            return HomeReading(status: .unknown, detail: detail)
         }
         if accuracy <= accuracyLimit && distance <= radius {
             return HomeReading(status: .home, detail: detail)
@@ -246,6 +259,7 @@ final class MorningController {
     private var decideSince: Date?
     private var awaySince: Date?
     private var emptySince: Date?
+    private var noFloorSince: Date?
     private var lastStatus: HomeStatus?
     private var servicesOn = false
     private var rebaselineUntil: Date?
@@ -258,7 +272,8 @@ final class MorningController {
         HomeCheck.evaluate(state,
                            location: LocationService.shared.lastLocation,
                            pressure: AltitudeService.shared.freshPressure,
-                           baseline: state.morning?.baselinePressure)
+                           baseline: state.morning?.baselinePressure,
+                           needsFloor: state.morning != nil)
     }
 
     func isHomeNow() -> Bool {
@@ -273,18 +288,15 @@ final class MorningController {
     /// 鬧鐘掃碼成功後呼叫
     func startAfterWake() {
         let s = Store.load()
-        guard s.morningEnabled, s.morning == nil else { return }
-        guard s.hasHome else {
-            Log.write("🌅 沒有設定家的位置，不進入早晨階段")
-            return
-        }
-        guard let alarm = s.alarmDate, let armed = s.armedAt, alarm.timeIntervalSince(armed) >= 3600 else {
-            Log.write("🌅 上膛到響鈴不到 1 小時（快速測試），不進入早晨階段")
-            return
-        }
         let now = Date()
+        if let reason = s.morningSkipReason(now: now) {
+            Log.write("🌅 不進入早晨階段：\(reason)")
+            return
+        }
+        guard let alarm = s.alarmDate else { return }
         let interval = max(60, s.checkIntervalMinutes * 60)
         var depart = s.departAt ?? s.departure(after: alarm)
+        if depart.timeIntervalSince(alarm) > PoCState.maxDepartGap { depart = s.departure(after: alarm) }  // 舊版上膛時存的
         if depart < now.addingTimeInterval(TimeInterval(interval)) {
             depart = now.addingTimeInterval(TimeInterval(interval))
         }
@@ -317,6 +329,12 @@ final class MorningController {
         let f = Self.clock
         Log.write("🌅 早晨階段開始\(session.isTest ? "（測試）" : "")：出門時間 \(f.string(from: session.departAt))，每 \(session.intervalSeconds / 60) 分鐘確認、回應 \(session.responseSeconds) 秒、遲到上限 \(session.lateCapMinutes) 分")
         syncNotifications(force: true)
+    }
+
+    /// 早就該結束卻還留著的（App 被殺掉過）：上膛前先清掉，免得被「早晨階段進行中」擋住
+    func endIfExpired() {
+        guard let m = Store.load().morning, Date() >= m.endsAt else { return }
+        end(reason: "已超過最晚結束時間", departed: false)
     }
 
     private func end(reason: String, departed: Bool) {
@@ -424,14 +442,24 @@ final class MorningController {
         let now = Date()
         heartbeat(now)
 
+        // 時間上限：放最前面，不管定位狀態都要能結束
+        if now >= m.endsAt {
+            end(reason: "出門時間後超過上限仍未離家", departed: false)
+            return
+        }
+
         // 氣壓基準：掃碼後 1 分鐘內拿第一個讀數（掃碼的地方一定在家）
+        // （App 剛好在這 1 分鐘內重開過也要繼續拿）
+        if rebaselineUntil == nil, m.baselinePressure == nil, now < m.startedAt.addingTimeInterval(60) {
+            rebaselineUntil = m.startedAt.addingTimeInterval(60)
+        }
         if let until = rebaselineUntil {
             if let p = AltitudeService.shared.freshPressure {
                 Store.update { $0.morning?.baselinePressure = p }
                 rebaselineUntil = nil
             } else if now > until {
                 rebaselineUntil = nil
-                Log.write("⚠️ 拿不到氣壓讀數，這次不用樓層判斷")
+                Log.write("⚠️ 掃碼後 1 分鐘內拿不到氣壓讀數，分不出樓下，這次早晨階段不會響")
             }
         }
 
@@ -455,28 +483,23 @@ final class MorningController {
         }
         awaySince = nil
 
-        // 2. 時間上限
-        if now >= m.endsAt {
-            end(reason: "出門時間後超過上限仍未離家", departed: false)
-            return
-        }
-
-        // 3. 早晨響鈴中
+        // 2. 早晨響鈴中
         if m.ringing {
             await ringingTick(s, r, now)
             return
         }
         emptySince = nil
-        guard s.phase == .verified else { return }
+        noFloorSince = nil
+        guard !s.phase.missionPending else { return }  // 測試時 phase 可能是 idle
         syncNotifications(force: false)
 
-        // 4. 出門時間到
+        // 3. 出門時間到
         if !m.departHandled && now >= m.departAt {
             await decide(kind: "出門時間到了", isDeparture: true, r, now)
             return
         }
 
-        // 5. 清醒確認逾時
+        // 4. 清醒確認逾時
         if now >= m.deadline {
             if decideSince == nil && now.timeIntervalSince(m.deadline) > 120 {
                 // App 曾被暫停，逾時很久才發現：不補響
@@ -555,9 +578,18 @@ final class MorningController {
             stopRing(reason: "下樓了：\(r.detail)")
             return
         }
-        // 按停止後（Intent 交給 App 判斷時）沒有鬧鐘：在家才重排
-        let list = (try? AlarmManager.shared.alarms) ?? []
-        guard list.isEmpty else {
+        // 響到一半氣壓計沒讀數：人下樓也看不出來。等 60 秒還沒恢復就停
+        if s.floorCheckEnabled && (AltitudeService.shared.freshPressure == nil || s.morning?.baselinePressure == nil) {
+            noFloorSince = noFloorSince ?? now
+            if let since = noFloorSince, now.timeIntervalSince(since) >= 60 {
+                stopRing(reason: "分不出樓層：\(r.detail)")
+                return
+            }
+        } else {
+            noFloorSince = nil
+        }
+        // 按停止後（Intent 交給 App 判斷時）沒有鬧鐘：在家才重排。讀不到清單時不能當成沒有
+        guard let list = try? AlarmManager.shared.alarms, list.isEmpty else {
             emptySince = nil
             return
         }
@@ -593,7 +625,7 @@ final class MorningController {
     /// 依目前的早晨狀態重排通知；內容沒變就不動（tick 每 2 秒會叫）
     func syncNotifications(force: Bool) {
         let s = Store.load()
-        guard let m = s.morning, !m.ringing, s.phase == .verified else {
+        guard let m = s.morning, !m.ringing, !s.phase.missionPending else {
             if !syncedSignature.isEmpty { removeNotifications() }
             return
         }

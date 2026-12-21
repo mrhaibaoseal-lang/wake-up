@@ -41,36 +41,66 @@ enum AlarmController {
         }
     }
 
-    /// 排一顆「現在 + seconds」的系統級鬧鐘。
     /// 取消現有的全部鬧鐘，重排一整串：第一顆在 +seconds，之後每 chainSeconds 一顆保底。
-    /// 被音量鍵、側鍵等任何方式弄安靜，下一顆保底照響；只有驗證成功能全部取消。
-    static func scheduleSequence(startIn seconds: TimeInterval, reason: String) async {
+    /// 只有驗證成功能全部取消。
+    /// - keepOldUntilReady: 先排好新的才取消舊的（App 正要被關掉時用，避免中途被殺而一顆都不剩）
+    /// - Returns: false = 一顆都沒排成。被更新的排程取代或已解除算 true。
+    @discardableResult
+    static func scheduleSequence(startIn seconds: TimeInterval, reason: String, keepOldUntilReady: Bool = false) async -> Bool {
+        let base = Date()
         // 拿一個新編號；之前還在跑的排程迴圈看到編號變了就會停
         let state = Store.update { $0.sequenceGeneration += 1 }
         let generation = state.sequenceGeneration
-        cancelAll(reason: "重排序列（\(reason)）", log: false)
-        let count = max(1, state.chainCount)
+        let old = ((try? AlarmManager.shared.alarms) ?? []).map(\.id)
+        if !keepOldUntilReady { cancelAll(reason: "重排序列（\(reason)）", log: false) }
+
+        func superseded(_ s: PoCState) -> Bool {
+            s.sequenceGeneration != generation || !s.phase.missionPending
+        }
+
+        // 早晨階段的響鈴不預排保底：人可能已經出門
+        let count = state.morning?.ringing == true ? 1 : max(1, state.chainCount)
         var ok = 0
         var failed = 0
         for i in 0..<count {
-            let latest = Store.load()
-            guard latest.sequenceGeneration == generation, latest.phase.missionPending else {
-                Log.write("⛔️ 排程中止（已解除或有更新的排程），已排 \(ok) 顆")
-                if !latest.phase.missionPending { cancelAll(reason: "中止後清掉已排的", log: false) }
-                return
-            }
             let offset = seconds + TimeInterval(i * state.chainSeconds)
-            do {
-                try await schedule(after: offset, reason: reason, log: i == 0)
-                ok += 1
-            } catch {
-                failed += 1
-                if failed == 1 { Log.write("❌ 第 \(i + 1) 顆排程失敗：\(error)") }
+            var scheduled: UUID?
+            for attempt in 1...(i == 0 ? 3 : 1) {
+                let latest = Store.load()
+                guard !superseded(latest) else {
+                    Log.write("⛔️ 排程中止（已解除或有更新的排程），已排 \(ok) 顆")
+                    if !latest.phase.missionPending { cancelAll(reason: "中止後清掉已排的", log: false) }
+                    return true
+                }
+                do {
+                    let delay = max(min(seconds, 1), base.addingTimeInterval(offset).timeIntervalSinceNow)
+                    scheduled = try await schedule(after: delay, reason: reason, log: i == 0)
+                    break
+                } catch {
+                    if i == 0 || failed == 0 { Log.write("❌ 第 \(i + 1) 顆排程失敗（第 \(attempt) 次）：\(error)") }
+                    if i == 0 && attempt < 3 { try? await Task.sleep(for: .milliseconds(400)) }
+                }
             }
+            guard let id = scheduled else {
+                failed += 1
+                continue
+            }
+            // 排的途中已解除或有更新的排程：對方清鬧鐘時還看不到這顆，要自己收掉
+            if superseded(Store.load()) {
+                try? AlarmManager.shared.cancel(id: id)
+                Log.write("⛔️ 排好時已解除或有更新的排程，收回 \(id.short)")
+                return true
+            }
+            ok += 1
+        }
+        if keepOldUntilReady && ok > 0 {
+            for id in old { try? AlarmManager.shared.cancel(id: id) }
         }
         Log.write("⛓️ 排好 \(ok) 顆（首顆 +\(Int(seconds))s，之後每 \(state.chainSeconds)s 一顆），失敗 \(failed) 顆")
+        return ok > 0
     }
 
+    /// 排一顆「現在 + seconds」的系統級鬧鐘。
     @discardableResult
     static func schedule(after seconds: TimeInterval, reason: String, log: Bool = true) async throws -> UUID {
         let id = UUID()
@@ -171,12 +201,7 @@ struct StopAlarmIntent: LiveActivityIntent {
                     return .result()
                 }
                 guard await gate() else {
-                    Store.update {
-                        if $0.morning?.ringing == true {
-                            $0.phase = .verified
-                            $0.finishMorningRing()
-                        }
-                    }
+                    MorningHooks.giveUpRing()
                     Log.write("📍 早晨響鈴按停止：不確定在家 → 不重響")
                     return .result()
                 }
@@ -212,9 +237,17 @@ struct GoScanIntent: LiveActivityIntent {
             return .result()
         }
 
+        // 早晨階段：緩衝到期會再響一次，所以跟按停止一樣要先確認在家
+        if state.morning?.ringing == true, let gate = MorningHooks.canRingNow, await !gate() {
+            MorningHooks.giveUpRing()
+            AlarmController.disarm(reason: "早晨響鈴按去掃描，不確定在家")
+            return .result()
+        }
+
         // 先設旗標並通知 App，讓相機盡快跳出來，再慢慢排鬧鐘
         Store.update {
             $0.phase = .buffer
+            $0.bufferUntil = Date().addingTimeInterval(TimeInterval($0.bufferSeconds))
             $0.pendingScan = true
         }
         CrossProcess.postPendingScan()

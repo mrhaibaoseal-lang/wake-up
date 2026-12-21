@@ -16,6 +16,15 @@ enum TerminationGuard {
             Log.write("💀 早晨階段中 App 被滑掉：之後的清醒確認只剩通知，不會全力響")
         }
         guard state.phase.missionPending else { return }
+        // 還沒到響鈴時間：原本排好的系統鬧鐘要留著，不能取消它、改成現在就響
+        if state.morning == nil, let alarm = state.alarmDate, alarm > Date() {
+            Log.write("💀 App 在響鈴前被關掉：系統鬧鐘保留在原本時間")
+            NotificationBurst.warnClosed(alarm: alarm)
+            if let list = try? AlarmManager.shared.alarms, list.isEmpty {
+                reschedule(startIn: alarm.timeIntervalSinceNow)
+            }
+            return
+        }
         if state.morning?.ringing == true {
             let home = MainActor.assumeIsolated { MorningController.shared.isHomeNow() }
             guard home else {
@@ -25,13 +34,17 @@ enum TerminationGuard {
         }
         Log.write("💀 App 在上膛中被滑掉 → 啟動備援")
 
-        // 1. 通知連發（最快，先排）
-        NotificationBurst.schedule()
+        // 1. 通知連發（最快，先排）。早晨階段不排：會連響 5 分鐘，那時人可能已經下樓
+        if state.morning == nil { NotificationBurst.schedule() }
 
-        // 2. 取消正在響（可能已被靜音）的鬧鐘，2 秒後換一顆新的（新的才有聲音）
+        // 2. 2 秒後換一顆新的（新的才有聲音），排好才取消正在響（可能已被靜音）的
+        reschedule(startIn: 2)
+    }
+
+    private static func reschedule(startIn seconds: TimeInterval) {
         let done = DispatchSemaphore(value: 0)
         Task.detached {
-            await AlarmController.scheduleSequence(startIn: 2, reason: "App 被滑掉")
+            await AlarmController.scheduleSequence(startIn: seconds, reason: "App 被滑掉", keepOldUntilReady: true)
             done.signal()
         }
         if done.wait(timeout: .now() + 3) == .timedOut {
@@ -72,6 +85,21 @@ enum NotificationBurst {
         } else {
             Log.write("📣 排好 \(count) 則通知（每 \(Int(interval))s 一則）")
         }
+    }
+
+    /// 響鈴前 App 就被關掉：系統鬧鐘還在，但 App 警報聲與刷新都沒了，提醒打開 App
+    static func warnClosed(alarm: Date) {
+        let content = UNMutableNotificationContent()
+        content.title = "起床 App 被關掉了"
+        content.body = "\(alarm.formatted(date: .omitted, time: .shortened)) 的鬧鐘還會響，但按鍵就能弄安靜。打開 App 恢復完整保護。"
+        content.sound = .default
+        content.interruptionLevel = .timeSensitive
+        let done = DispatchSemaphore(value: 0)
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: "app-closed", content: content, trigger: trigger)
+        ) { _ in done.signal() }
+        _ = done.wait(timeout: .now() + 1)
     }
 
     static func clear() {

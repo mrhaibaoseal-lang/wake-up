@@ -40,7 +40,8 @@ enum AppGroup {
         for id in candidates {
             guard let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id) else { continue }
             let probe = url.appendingPathComponent(".probe")
-            if (try? Data("ok".utf8).write(to: probe, options: .atomic)) != nil {
+            // 不加檔案保護：重開機後還沒解鎖時也要選到同一個群組，不然按停止會讀不到「上膛中」
+            if (try? Data("ok".utf8).write(to: probe, options: [.atomic, .noFileProtection])) != nil {
                 return (id, url)
             }
         }
@@ -180,6 +181,7 @@ struct PoCState: Codable {
     var refreshSeconds: Int = 10 // 響了幾秒還沒解除就換一顆新的（0 = 關閉）
     var sirenEnabled: Bool = true // 時間到後 App 自己播警報聲（按鍵停不掉）
     var alarmDate: Date? = nil    // 這次上膛預定第一次響的時間
+    var bufferUntil: Date? = nil  // 掃描緩衝到什麼時候；過了就恢復響鈴（phase 回到 armed）
     var sequenceGeneration: Int = 0  // 每次重排 +1，舊的排程迴圈看到就停
     var verifiedAt: Date? = nil       // 最近一次掃碼驗證成功的時間（小工具顯示「今天起床了」）
     var alarmAuthorized: Bool = false // App 存下的鬧鐘權限結果（小工具自己讀不到）
@@ -250,6 +252,7 @@ struct PoCState: Codable {
         refreshSeconds = try c.decodeIfPresent(Int.self, forKey: .refreshSeconds) ?? d.refreshSeconds
         sirenEnabled = try c.decodeIfPresent(Bool.self, forKey: .sirenEnabled) ?? d.sirenEnabled
         alarmDate = try c.decodeIfPresent(Date.self, forKey: .alarmDate)
+        bufferUntil = try c.decodeIfPresent(Date.self, forKey: .bufferUntil)
         verifiedAt = try c.decodeIfPresent(Date.self, forKey: .verifiedAt)
         alarmAuthorized = try c.decodeIfPresent(Bool.self, forKey: .alarmAuthorized) ?? d.alarmAuthorized
         profileExpiration = try c.decodeIfPresent(Date.self, forKey: .profileExpiration)
@@ -318,8 +321,12 @@ struct MorningSession: Codable {
     }
 
     var departAt: Date { baseDepartAt.addingTimeInterval(TimeInterval(lateMinutes * 60)) }
+    /// 早晨階段最長多久：選的出門時間上限＋遲到上限 1 小時＋出門後 1 小時
+    static let maxDuration: TimeInterval = PoCState.maxDepartGap + 2 * 3600
     /// 出門時間後最多再持續多久（沒離家也結束，避免整天卡著）
-    var endsAt: Date { departAt.addingTimeInterval(isTest ? 600 : 3600) }
+    var endsAt: Date {
+        min(departAt.addingTimeInterval(isTest ? 600 : 3600), startedAt.addingTimeInterval(Self.maxDuration))
+    }
     var deadline: Date { nextCheckAt.addingTimeInterval(TimeInterval(responseSeconds)) }
 
     static func newCode() -> String { String(Int.random(in: 10...99)) }
@@ -328,15 +335,43 @@ struct MorningSession: Codable {
 extension PoCState {
     var hasHome: Bool { homeLatitude != nil && homeLongitude != nil }
 
-    /// 鬧鐘之後第一個符合選好出門時間的時刻；沒選過就用鬧鐘後 N 分
+    /// 選的出門時間離鬧鐘超過這麼久，就當作不是這一天的（例如平日選 8:10，週末鬧鐘 10:00）
+    static let maxDepartGap: TimeInterval = 6 * 3600
+
+    /// 鬧鐘之後第一個符合選好出門時間的時刻；沒選過、或選的時間不合這次鬧鐘，就用鬧鐘後 N 分。
+    /// 不能直接取隔天：早晨階段會持續 20 幾個小時，整天一直響、當晚也不能上膛。
     func departure(after alarm: Date) -> Date {
-        guard let minutes = departMinutes else {
-            return alarm.addingTimeInterval(TimeInterval(departOffsetMinutes * 60))
-        }
-        let calendar = Calendar.current
+        chosenDeparture(after: alarm) ?? alarm.addingTimeInterval(TimeInterval(departOffsetMinutes * 60))
+    }
+
+    /// 選的出門時間合不合這次鬧鐘；不合（或沒選過）回傳 nil
+    func chosenDeparture(after alarm: Date) -> Date? {
+        guard let minutes = departMinutes else { return nil }
         let parts = DateComponents(hour: minutes / 60, minute: minutes % 60)
-        return calendar.nextDate(after: alarm, matching: parts, matchingPolicy: .nextTime)
-            ?? alarm.addingTimeInterval(TimeInterval(departOffsetMinutes * 60))
+        guard let next = Calendar.current.nextDate(after: alarm, matching: parts, matchingPolicy: .nextTime),
+              next.timeIntervalSince(alarm) <= Self.maxDepartGap else { return nil }
+        return next
+    }
+
+    /// 掃描緩衝的時間到了還沒掃到：要恢復響鈴
+    func bufferExpired(now: Date = Date()) -> Bool {
+        phase == .buffer && (bufferUntil ?? .distantPast) <= now
+    }
+
+    /// 有沒有辦法解鎖（都沒有就不能上膛，不然響了關不掉）
+    var canUnlock: Bool { qrToken != nil || !nfcWhitelist.isEmpty }
+
+    /// 掃碼成功後不該進入早晨階段的原因；nil = 要進入
+    func morningSkipReason(now: Date = Date()) -> String? {
+        if !morningEnabled { return "設定關閉" }
+        if morning != nil { return "已經在早晨階段" }
+        if !hasHome { return "沒有設定家的位置" }
+        guard let alarm = alarmDate, let armed = armedAt, alarm.timeIntervalSince(armed) >= 3600 else {
+            return "上膛到響鈴不到 1 小時（快速測試）"
+        }
+        // 響之前就掃碼是取消鬧鐘，不是起床：進去的話會鎖到隔天出門後 1 小時，整晚都不能重新上膛
+        if now < alarm { return "鬧鐘還沒響就提前解除" }
+        return nil
     }
 
     /// 早晨階段的全力響鈴結束（掃碼成功或確定不在家），排下一次清醒確認
@@ -350,10 +385,37 @@ extension PoCState {
     }
 }
 
+/// 上膛中系統裡卻一顆鬧鐘都沒有時（排程失敗、實體按鍵停掉後消失、更新 App 後遺失）決定要不要補排。
+enum AlarmWatchdog {
+    /// 連續這麼久都沒有鬧鐘才算不見（重排時會短暫是空的）
+    static let grace: TimeInterval = 5
+
+    /// 幾秒後要響；nil = 不用補
+    static func delay(state: PoCState, emptyFor: TimeInterval, now: Date = Date()) -> TimeInterval? {
+        // 早晨階段的響鈴要先確認在家，由 MorningController 自己處理
+        guard state.phase.missionPending, state.morning?.ringing != true, emptyFor >= grace else { return nil }
+        if let alarm = state.alarmDate, alarm > now { return max(1, alarm.timeIntervalSince(now)) }
+        guard state.stopRearmEnabled else { return nil }
+        if state.phase == .buffer, let until = state.bufferUntil, until > now {
+            return max(1, until.timeIntervalSince(now))
+        }
+        return 1
+    }
+}
+
 /// App 在啟動時設定；Widget 程序裡是 nil。
 enum MorningHooks {
     /// 早晨階段要全力響之前問 App：現在確定在家嗎？
     static var canRingNow: (() async -> Bool)?
+
+    /// 不確定在家：這次早晨響鈴到此為止，排下一次清醒確認
+    static func giveUpRing() {
+        Store.update {
+            guard $0.morning?.ringing == true else { return }
+            $0.phase = .verified
+            $0.finishMorningRing()
+        }
+    }
 }
 
 /// 鬧鐘聲音的共用常數（App、Widget、Intent 都會用到）
@@ -373,20 +435,42 @@ enum Store {
     }
 
     private static func loadUnlocked() -> PoCState {
-        guard let data = try? Data(contentsOf: fileURL),
-              let state = try? JSONDecoder().decode(PoCState.self, from: data)
-        else { return PoCState() }
-        return state
+        (try? readUnlocked()) ?? PoCState()
+    }
+
+    private static func readUnlocked() throws -> PoCState {
+        try JSONDecoder().decode(PoCState.self, from: Data(contentsOf: fileURL))
     }
 
     @discardableResult
     static func update(_ body: (inout PoCState) -> Void) -> PoCState {
         let state: PoCState = queue.sync {
-            var s = loadUnlocked()
+            var s = PoCState()
+            var canWrite = true
+            do {
+                s = try readUnlocked()
+            } catch is DecodingError {
+                // 內容壞了：留一份再用預設值重來
+                let broken = fileURL.deletingLastPathComponent().appendingPathComponent("state-broken.json")
+                try? FileManager.default.removeItem(at: broken)
+                try? FileManager.default.copyItem(at: fileURL, to: broken)
+                Log.write("❌ 狀態檔內容壞了，已備份並改用預設值")
+            } catch {
+                // 檔案在但現在讀不到（例如重開機後還沒解鎖）：不能用預設值蓋掉上膛狀態與 QR
+                if FileManager.default.fileExists(atPath: fileURL.path) {
+                    canWrite = false
+                    Log.write("❌ 狀態檔暫時讀不到，這次不寫入：\(error.localizedDescription)")
+                }
+            }
             body(&s)
             s.lastUpdated = Date()
-            if let data = try? JSONEncoder().encode(s) {
-                try? data.write(to: fileURL, options: .atomic)
+            if canWrite {
+                do {
+                    // 不加檔案保護：重開機後還沒解鎖，按「停止」也要知道還在上膛中
+                    try JSONEncoder().encode(s).write(to: fileURL, options: [.atomic, .noFileProtection])
+                } catch {
+                    Log.write("❌ 狀態檔寫入失敗：\(error.localizedDescription)")
+                }
             }
             return s
         }

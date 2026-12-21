@@ -33,6 +33,12 @@ idle ──上膛──▶ armed ──打開掃描──▶ buffer ──掃到
 
 `missionPending = armed || buffer`。
 
+- **緩衝到期**：`bufferUntil` 過了還沒掃到，`refreshTick` 把 phase 改回 `armed`（警報聲恢復），不管掃描器是不是還開著。
+- **上膛要成功才算**：`performArm` 確認鬧鐘真的排進系統、狀態真的存下來，否則退回 `idle` 並跳出「沒有上膛成功」。
+- **補排**：上膛中系統裡連續 5 秒沒有任何鬧鐘，`AlarmWatchdog` 會補一顆（響鈴前補在原本時間，響鈴後 1 秒）。早晨階段的響鈴不走這裡，由 `MorningController` 確認在家才補。
+- **響鈴前 App 被關掉**：系統鬧鐘保留在原本時間，只跳一則通知提醒打開 App。
+- `state.json` 不加檔案保護：重開機後還沒解鎖時，按「停止」也讀得到上膛狀態。讀不到檔案時不會用預設值覆蓋。
+
 ### 給小工具看的欄位
 
 小工具讀不到 `embedded.mobileprovision`，也不該自己問 AlarmKit 權限，所以 App 在 `refresh()`（進前景、上膛後）把 `alarmAuthorized`、`profileExpiration` 寫進 `PoCState`（有變才寫）。`verifiedAt` 在掃碼成功時寫入，小工具用它判斷「今天起床了」。小工具的 timeline 另放一個 entry 在 `alarmDate`，到點自己變成橘色的響鈴中；即時動態的已響時間用 `WakeMetadata.ringingSince`（上膛時的 `alarmDate`），刷新換新鬧鐘也不會歸零。
@@ -97,7 +103,9 @@ idle ──上膛──▶ armed ──打開掃描──▶ buffer ──掃到
 存在 `PoCState.morning`（`MorningSession`）。phase 平常是 `verified`；要全力響時改成 `armed`（`morning.ringing = true`），沿用整套響鈴、刷新、掃碼流程，掃到碼後 `finishMorningRing` 回到 `verified` 並排下一次確認。
 
 - **全力響鈴一律不預排**：`MorningController.tick` 判斷時間到 → `HomeCheck` 確定 `home` 才 `scheduleSequence(startIn: 2)`。
-- `home` = 定位 60 秒內、精度 ≤ 100 m、距離 ≤ 半徑，且氣壓計沒有比基準低超過設定值。`away` = 距離減精度仍大於半徑。其他是 `unknown`，等最多 60 秒仍不確定就不響。
+- 只有鬧鐘**響過之後**掃碼才進入（`morningSkipReason`）；響之前掃碼＝取消鬧鐘。
+- 出門時間要在鬧鐘後 6 小時內，不然改用「鬧鐘後 N 分」；整段最長 8 小時。
+- `home` = 定位 60 秒內、精度 ≤ 100 m、距離 ≤ 半徑，且氣壓計有讀數、沒有比基準低超過設定值。開了樓層判斷卻沒有氣壓讀數＝`unknown`（不響）。`downstairs` 只看氣壓計，不需要新的定位。`away` = 距離減精度仍大於半徑。其他是 `unknown`，等最多 60 秒仍不確定就不響。
 - 響鈴中：`away`／`downstairs` 立刻 `stopRing`；`StopAlarmIntent` 與刷新重排前都先問在不在家。
 - 結束：連續 30 秒 `away`（記離家時間到 `NightRecord.departedAt`）或出門時間後 1 小時。
 - 早晨階段中 `locked` 為真（不能上膛、重置、改設定），但不蓋 `ArmedView`。

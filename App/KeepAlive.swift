@@ -7,9 +7,9 @@ import AudioToolbox
 final class KeepAlive {
     static let shared = KeepAlive()
 
-    private let engine = AVAudioEngine()
-    private let silence = AVAudioPlayerNode()
-    private let siren = AVAudioPlayerNode()
+    private var engine = AVAudioEngine()
+    private var silence = AVAudioPlayerNode()
+    private var siren = AVAudioPlayerNode()
     private let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
     private var configured = false
     private var wanted = false
@@ -27,7 +27,7 @@ final class KeepAlive {
         }
         center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
             Log.write("⚠️ 保活：音訊服務重設")
-            self?.configured = false
+            self?.rebuildEngine()
             self?.ensureRunning()
         }
     }
@@ -50,9 +50,25 @@ final class KeepAlive {
         Log.write("🔇 保活停止")
     }
 
+    /// 音訊服務重設後，舊的引擎和節點都不能再用，要整組換新
+    private func rebuildEngine() {
+        engine = AVAudioEngine()
+        silence = AVAudioPlayerNode()
+        siren = AVAudioPlayerNode()
+        configured = false
+    }
+
     /// 每幾秒呼叫一次：引擎被中斷就重新啟動
     func ensureRunning() {
-        guard wanted, !engine.isRunning || !silence.isPlaying else { return }
+        guard wanted else { return }
+        guard !engine.isRunning || !silence.isPlaying else {
+            // 引擎正常但警報聲自己停了：補播
+            if sirenOn && !siren.isPlaying {
+                Log.write("🚨 警報聲中斷，重新播放")
+                playSiren()
+            }
+            return
+        }
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, options: [.mixWithOthers])
