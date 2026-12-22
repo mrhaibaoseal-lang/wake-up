@@ -74,7 +74,14 @@ struct QRScannerView: UIViewControllerRepresentable {
             scanner.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             view.addSubview(scanner.view)
             scanner.didMove(toParent: self)
+            // 鎖屏或鬧鐘畫面蓋過去再回來，相機會停住，要重新啟動
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(appBecameActive),
+                name: UIApplication.didBecomeActiveNotification, object: nil
+            )
         }
+
+        @objc private func appBecameActive() { start(attempt: 1) }
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
@@ -93,8 +100,8 @@ struct QRScannerView: UIViewControllerRepresentable {
                 Log.write("📷 QR 相機已啟動（第 \(attempt) 次）")
             } catch {
                 Log.write("QR 掃描器啟動失敗（第 \(attempt) 次）：\(error)（可用：\(DataScannerViewController.isAvailable)）")
-                guard attempt < 5 else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                guard attempt < 30 else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + (attempt < 5 ? 0.4 : 1)) { [weak self] in
                     self?.start(attempt: attempt + 1)
                 }
             }

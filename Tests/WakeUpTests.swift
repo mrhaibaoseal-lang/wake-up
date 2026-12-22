@@ -117,6 +117,24 @@ final class HomeCheckTests: XCTestCase {
         XCTAssertEqual(r.status, .away)
     }
 
+    func testDownstairsWithoutFreshLocation() {
+        // 電梯、大廳收不到 GPS 時，氣壓計說下樓就要算下樓（響鈴才會停）
+        let p = pressure(down: 15)
+        XCTAssertEqual(HomeCheck.evaluate(state(), location: nil, pressure: p, baseline: 100).status, .downstairs)
+        XCTAssertEqual(HomeCheck.evaluate(state(), location: location(north: 0, accuracy: 10, age: 300),
+                                          pressure: p, baseline: 100).status, .downstairs)
+    }
+
+    func testMorningWithoutFloorReadingIsUnknown() {
+        // 早晨階段沒有氣壓讀數：可能在大廳，不能算在家
+        let here = location(north: 10, accuracy: 20)
+        XCTAssertEqual(HomeCheck.evaluate(state(), location: here, pressure: nil, baseline: 100, needsFloor: true).status, .unknown)
+        XCTAssertEqual(HomeCheck.evaluate(state(), location: here, pressure: 100, baseline: nil, needsFloor: true).status, .unknown)
+        XCTAssertEqual(HomeCheck.evaluate(state(), location: here, pressure: 100, baseline: 100, needsFloor: true).status, .home)
+        // 使用者自己關掉樓層判斷就只看 GPS
+        XCTAssertEqual(HomeCheck.evaluate(state(floorCheck: false), location: here, pressure: nil, baseline: nil, needsFloor: true).status, .home)
+    }
+
     func testHeightChangeSign() {
         // 往下走氣壓變高，heightChange 是負的
         XCTAssertLessThan(AltitudeService.heightChange(from: 100, to: pressure(down: 10)), -9.5)
@@ -228,11 +246,123 @@ final class DepartureTests: XCTestCase {
         XCTAssertEqual(s.departure(after: date(14, 23, 50)), date(15, 0, 30))
     }
 
-    func testChosenTimeEqualToAlarmIsNextDay() {
-        // 現有行為：出門時間跟鬧鐘同一分鐘時，取「之後」的下一次，也就是隔天
+    func testChosenTimeBeforeAlarmUsesOffsetNotNextDay() {
+        // 平日選 8:10，週末鬧鐘 10:00：不能變成隔天 8:10（早晨階段會持續 23 小時）
         var s = PoCState()
-        s.departMinutes = 7 * 60
-        XCTAssertEqual(s.departure(after: date(14, 7, 0)), date(15, 7, 0))
+        s.departMinutes = 8 * 60 + 10
+        s.departOffsetMinutes = 30
+        XCTAssertNil(s.chosenDeparture(after: date(14, 10, 0)))
+        XCTAssertEqual(s.departure(after: date(14, 10, 0)), date(14, 10, 30))
+        // 跟鬧鐘同一分鐘也一樣
+        XCTAssertEqual(s.departure(after: date(14, 8, 10)), date(14, 8, 40))
+    }
+
+    func testSixHourGapIsStillAccepted() {
+        var s = PoCState()
+        s.departMinutes = 13 * 60
+        XCTAssertEqual(s.departure(after: date(14, 7, 0)), date(14, 13, 0))
+    }
+}
+
+/// 早晨階段：什麼時候開始、最晚什麼時候結束
+@MainActor
+final class MorningRulesTests: XCTestCase {
+    private let alarm = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func state() -> PoCState {
+        var s = PoCState()
+        s.homeLatitude = 25
+        s.homeLongitude = 121.5
+        s.alarmDate = alarm
+        s.armedAt = alarm.addingTimeInterval(-8 * 3600)
+        return s
+    }
+
+    func testStartsAfterAlarmRang() {
+        XCTAssertNil(state().morningSkipReason(now: alarm.addingTimeInterval(60)))
+    }
+
+    func testEarlyScanDoesNotStart() {
+        XCTAssertNotNil(state().morningSkipReason(now: alarm.addingTimeInterval(-60)))
+        XCTAssertNotNil(state().morningSkipReason(now: alarm.addingTimeInterval(-7 * 3600)))
+    }
+
+    func testQuickTestAndNoHomeDoNotStart() {
+        var quick = state()
+        quick.armedAt = alarm.addingTimeInterval(-120)
+        XCTAssertNotNil(quick.morningSkipReason(now: alarm.addingTimeInterval(10)))
+        var noHome = state()
+        noHome.homeLatitude = nil
+        XCTAssertNotNil(noHome.morningSkipReason(now: alarm.addingTimeInterval(10)))
+    }
+
+    private func session(departAfter: TimeInterval) -> MorningSession {
+        MorningSession(startedAt: alarm, baseDepartAt: alarm.addingTimeInterval(departAfter),
+                       nextCheckAt: alarm.addingTimeInterval(600), intervalSeconds: 600,
+                       responseSeconds: 90, lateCapMinutes: 30, isTest: false)
+    }
+
+    func testEndsOneHourAfterDeparture() {
+        XCTAssertEqual(session(departAfter: 1800).endsAt, alarm.addingTimeInterval(1800 + 3600))
+    }
+
+    func testNeverLastsAllDay() {
+        XCTAssertEqual(session(departAfter: 22 * 3600).endsAt, alarm.addingTimeInterval(8 * 3600))
+    }
+}
+
+/// 上膛中一定要有鬧鐘
+@MainActor
+final class AlarmSafetyTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func armed(alarmIn seconds: TimeInterval, phase: Phase = .armed) -> PoCState {
+        var s = PoCState()
+        s.phase = phase
+        s.alarmDate = now.addingTimeInterval(seconds)
+        return s
+    }
+
+    func testMissingAlarmBeforeTimeIsPutBackAtOriginalTime() {
+        XCTAssertEqual(AlarmWatchdog.delay(state: armed(alarmIn: 3600), emptyFor: 6, now: now), 3600)
+    }
+
+    func testMissingAlarmAfterTimeRingsAgain() {
+        XCTAssertEqual(AlarmWatchdog.delay(state: armed(alarmIn: -30), emptyFor: 6, now: now), 1)
+    }
+
+    func testMissingAlarmDuringBufferWaitsForBuffer() {
+        var s = armed(alarmIn: -30, phase: .buffer)
+        s.bufferUntil = now.addingTimeInterval(12)
+        XCTAssertEqual(AlarmWatchdog.delay(state: s, emptyFor: 6, now: now), 12)
+    }
+
+    func testWatchdogStaysQuiet() {
+        XCTAssertNil(AlarmWatchdog.delay(state: armed(alarmIn: -30), emptyFor: 2, now: now), "正在重排")
+        XCTAssertNil(AlarmWatchdog.delay(state: armed(alarmIn: -30, phase: .verified), emptyFor: 60, now: now), "已解除")
+        // 早晨階段的響鈴要先確認在家，不能由這裡補響
+        var morning = armed(alarmIn: -30)
+        var m = MorningSession(startedAt: now, baseDepartAt: now, nextCheckAt: now, intervalSeconds: 600,
+                               responseSeconds: 90, lateCapMinutes: 30, isTest: false)
+        m.ringing = true
+        morning.morning = m
+        XCTAssertNil(AlarmWatchdog.delay(state: morning, emptyFor: 60, now: now))
+    }
+
+    func testBufferExpires() {
+        var s = armed(alarmIn: -30, phase: .buffer)
+        s.bufferUntil = now.addingTimeInterval(5)
+        XCTAssertFalse(s.bufferExpired(now: now))
+        XCTAssertTrue(s.bufferExpired(now: now.addingTimeInterval(5)))
+        s.phase = .armed
+        XCTAssertFalse(s.bufferExpired(now: now.addingTimeInterval(5)))
+    }
+
+    func testCannotArmWithoutUnlockMethod() {
+        var s = PoCState()
+        XCTAssertFalse(s.canUnlock)
+        s.nfcWhitelist = ["04A1B2C3"]
+        XCTAssertTrue(s.canUnlock)
     }
 }
 

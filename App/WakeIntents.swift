@@ -22,6 +22,7 @@ struct ArmAlarmIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        MorningController.shared.endIfExpired()
         let state = Store.load()
         if state.phase.missionPending {
             Log.write("⛔️ 捷徑上膛被拒：鬧鐘進行中（\(hour):\(minute)）")
@@ -35,8 +36,8 @@ struct ArmAlarmIntent: AppIntent {
         }
         let time = Calendar.current.date(bySettingHour: hour, minute: minute, second: 0, of: Date()) ?? Date()
         let fire = AppModel.nextOccurrence(of: time)
-        guard await AppModel.performArm(after: fire.timeIntervalSinceNow, source: "捷徑") else {
-            return .result(dialog: Self.dialog("鬧鐘權限沒開，請到 設定 > 起床 允許"))
+        if let problem = await AppModel.performArm(after: fire.timeIntervalSinceNow, source: "捷徑").problem {
+            return .result(dialog: Self.dialog("沒有上膛：\(problem)"))
         }
         let day = Calendar.current.isDateInToday(fire) ? "今天" : "明天"
         let text = String(format: "%02d:%02d", hour, minute)

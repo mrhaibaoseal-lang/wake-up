@@ -193,12 +193,13 @@ struct MorningSettingsView: View {
                 Toggle("用氣壓計偵測下樓", isOn: model.binding(\.floorCheckEnabled))
                 Stepper("比掃碼時低 \(model.state.floorDropMeters) 公尺算樓下",
                         value: model.binding(\.floorDropMeters), in: 4...20)
-                LabeledContent("氣壓計", value: altitude.available ? "可用" : "這支手機不能用")
+                LabeledContent("氣壓計", value: !altitude.available ? "這支手機不能用"
+                               : (altitude.authorized ? "可用" : "沒有「動作與健身」權限"))
                 LabeledContent("高度變化（相對打開本頁）", value: heightText)
             } header: {
                 Text("樓層")
             } footer: {
-                Text("GPS 分不出大廳和家裡。掃碼時記下高度，之後比那時低超過設定值（例如搭電梯下樓）就當作不在家：不響，正在響也會停。")
+                Text("GPS 分不出大廳和家裡。掃碼時記下高度，之後比那時低超過設定值（例如搭電梯下樓）就當作不在家：不響，正在響也會停。讀不到氣壓計時分不出樓下，一律不響（系統設定要允許「動作與健身」）。")
             }
             .disabled(model.locked)
 

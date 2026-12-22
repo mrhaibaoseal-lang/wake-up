@@ -35,6 +35,8 @@ final class NFCScanner: NSObject, NFCTagReaderSessionDelegate {
     func tagReaderSessionDidBecomeActive(_ session: NFCTagReaderSession) {}
 
     func tagReaderSession(_ session: NFCTagReaderSession, didInvalidateWithError error: Error) {
+        // 上一次感應的結束通知可能晚到，不能讓它把新的這次感應判成失敗
+        guard session === self.session else { return }
         finish(.failure(error))
         self.session = nil
     }

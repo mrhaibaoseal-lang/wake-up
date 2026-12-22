@@ -25,6 +25,8 @@ final class AppModel {
         }
     }
     var showQRCode = false
+    /// 上膛沒成功的原因：一定要跳出來，不能讓人以為設好了就去睡
+    var armProblem: String?
 
     /// 上膛中（任務未完成）或早晨階段中鎖住設定與重置，避免半夢半醒的自己關掉
     var locked: Bool { state.phase.missionPending || state.morning != nil }
@@ -53,6 +55,8 @@ final class AppModel {
     @ObservationIgnored private var refresher: Task<Void, Never>?
     @ObservationIgnored private var alertingSince: [UUID: Date] = [:]
     @ObservationIgnored private var refreshing = false
+    @ObservationIgnored private var noAlarmSince: Date?
+    @ObservationIgnored private var watchdogPausedUntil = Date.distantPast
     var keepAliveRunning = false
 
     // 天氣
@@ -210,7 +214,13 @@ final class AppModel {
     }
 
     private func refreshTick() async {
-        let latest = Store.load()
+        var latest = Store.load()
+
+        // 緩衝時間到還沒掃到（掃描器一直開著、或按了去掃描卻沒打開 App）：恢復響鈴
+        if latest.bufferExpired() {
+            latest = Store.update { if $0.bufferExpired() { $0.phase = .armed } }
+            Log.write("⏱️ 掃描緩衝到了還沒掃到 → 恢復響鈴")
+        }
 
         // 上膛期間與早晨階段保持 App 活著，結束後就停
         if latest.phase.missionPending || latest.morning != nil { KeepAlive.shared.start() } else { KeepAlive.shared.stop() }
@@ -227,7 +237,11 @@ final class AppModel {
             guidedAccessOn = guided
             Log.write(guided ? "🔒 引導使用模式：開" : "🔓 引導使用模式：關")
         }
-        if state.phase != latest.phase { state = latest }
+        if state.phase != latest.phase {
+            state = latest
+            // 用捷徑上膛時可能正開著 QR 圖片，它會蓋在響鈴畫面上面
+            if latest.phase.missionPending { showQRCode = false }
+        }
 
         // 早晨階段：清醒確認、出門時間、離家偵測
         if latest.morning != nil || state.morning != nil {
@@ -244,8 +258,12 @@ final class AppModel {
             }
         }
 
+        await checkAlarmExists()
+
+        // 掃描中不換新的（響鈴畫面會蓋住相機）；但 App 在背景時沒有人在掃，照樣要換
+        let scannerInUse = (showQRScanner || scanning) && UIApplication.shared.applicationState != .background
         guard latest.phase.missionPending, latest.refreshSeconds > 0,
-              !showQRScanner, !scanning, !refreshing else {
+              !scannerInUse, !refreshing else {
             alertingSince.removeAll()
             return
         }
@@ -269,6 +287,26 @@ final class AppModel {
         Log.write("🔄 響了 \(latest.refreshSeconds)s 還沒解除 → 換一顆新的")
         await AlarmController.scheduleSequence(startIn: 1, reason: "刷新")
         refreshing = false
+    }
+
+    /// 上膛中系統裡一定要有一顆鬧鐘；不見了就補排（響鈴前補在原本時間，響鈴後馬上補）
+    private func checkAlarmExists() async {
+        let latest = Store.load()
+        // 讀不到清單時不能當成沒有，不然會越補越多
+        guard latest.phase.missionPending, let list = try? AlarmManager.shared.alarms, list.isEmpty else {
+            noAlarmSince = nil
+            return
+        }
+        let now = Date()
+        let since = noAlarmSince ?? now
+        noAlarmSince = since
+        guard now >= watchdogPausedUntil,
+              let delay = AlarmWatchdog.delay(state: latest, emptyFor: now.timeIntervalSince(since), now: now) else { return }
+        noAlarmSince = nil
+        Log.write("🛟 上膛中但系統裡沒有鬧鐘 → 補排（+\(Int(delay))s）")
+        if await !AlarmController.scheduleSequence(startIn: delay, reason: "補排") {
+            watchdogPausedUntil = Date().addingTimeInterval(30)
+        }
     }
 
     func onInactive() {
@@ -330,34 +368,65 @@ final class AppModel {
 
     func arm(after seconds: TimeInterval) {
         Task {
-            _ = await Self.performArm(after: seconds, source: "App")
+            let outcome = await Self.performArm(after: seconds, source: "App")
+            // 連按兩下時第二下會是 alreadyArmed，不用跳錯誤
+            armProblem = outcome == .alreadyArmed ? nil : outcome.problem
             refresh()
         }
     }
 
-    /// 上膛本體：App 按鈕與捷徑／Siri 共用。呼叫端要自己先確認不在 missionPending。
-    @discardableResult
-    static func performArm(after seconds: TimeInterval, source: String) async -> Bool {
-        if Store.load().morning != nil {
-            Log.write("⛔️ 早晨階段進行中，不能上膛（\(source)）")
-            return false
+    enum ArmOutcome {
+        case armed, alreadyArmed, morning, noPermission, noUnlock, failed
+
+        var problem: String? {
+            switch self {
+            case .armed: return nil
+            case .alreadyArmed: return "鬧鐘進行中，不能改時間"
+            case .morning: return "早晨階段進行中，出門後才能上膛"
+            case .noPermission: return "鬧鐘權限沒開，請到 設定 > 起床 允許"
+            case .noUnlock: return "還沒設定 QR Code 或 NFC 卡片，響了會關不掉"
+            case .failed: return "系統沒有接受這個鬧鐘，請再按一次上膛"
+            }
         }
-        guard await AlarmController.ensureAuthorized() else { return false }
+    }
+
+    /// 上膛本體：App 按鈕與捷徑／Siri 共用。沒有真的排進系統就不算上膛。
+    static func performArm(after seconds: TimeInterval, source: String) async -> ArmOutcome {
+        let fire = Date().addingTimeInterval(seconds)
+        MorningController.shared.endIfExpired()
+        guard Store.load().canUnlock else { return .noUnlock }
+        guard await AlarmController.ensureAuthorized() else { return .noPermission }
         NotificationBurst.requestAuthorization()
+        var refused: ArmOutcome?
         let armed = Store.update {
+            if $0.phase.missionPending { refused = .alreadyArmed; return }
+            if $0.morning != nil { refused = .morning; return }
             $0.armedAt = Date()
             $0.phase = .armed
             $0.rearmCount = 0
             $0.pendingScan = false
-            $0.alarmDate = Date().addingTimeInterval(seconds)
-            $0.departAt = $0.departure(after: Date().addingTimeInterval(seconds))
+            $0.bufferUntil = nil
+            $0.alarmDate = fire
+            $0.departAt = $0.departure(after: fire)
+        }
+        if let refused {
+            Log.write("⛔️ 不能上膛（\(source)）：\(refused.problem ?? "")")
+            return refused
         }
         Log.write("🎯 上膛（\(source)）出門時間 \(armed.departAt.map { MorningController.clock.string(from: $0) } ?? "—")")
+        let scheduled = await AlarmController.scheduleSequence(startIn: max(1, fire.timeIntervalSinceNow), reason: "上膛")
+        // 狀態沒存進去的話，響了按停止就不會重響，一樣算失敗
+        let saved = Store.load().alarmDate.map { abs($0.timeIntervalSince(fire)) < 1 } ?? false
+        guard scheduled, saved else {
+            Store.update { $0.phase = .idle }
+            AlarmController.disarm(reason: "上膛失敗")
+            Log.write("❌ 上膛失敗，已退回未上膛")
+            return .failed
+        }
         Task { await WeatherService.refresh(reason: "上膛") }
-        SleepStore.startNight(armedAt: Date(), alarmAt: armed.alarmDate ?? Date().addingTimeInterval(seconds))
-        await AlarmController.scheduleSequence(startIn: seconds, reason: "上膛")
+        SleepStore.startNight(armedAt: Date(), alarmAt: fire)
         await BedtimeReminder.rescheduleNow()
-        return true
+        return .armed
     }
 
     /// 下一個符合「時:分」的時間（至少 5 秒後）
@@ -399,6 +468,7 @@ final class AppModel {
             scanning = false
         }
         guard !showQRScanner, !scanning else { return }
+        state = Store.load()
         var chosen = method ?? state.unlockMethod
         if !canUnlock(with: chosen) {
             let other: UnlockMethod = chosen == .qr ? .nfc : .qr
@@ -429,7 +499,10 @@ final class AppModel {
     /// 掃描一打開就先取消全部、緩衝 bufferSeconds，免得響鈴畫面蓋住相機
     private func startScanBuffer() {
         let seconds = state.bufferSeconds
-        state = Store.update { $0.phase = .buffer }
+        state = Store.update {
+            $0.phase = .buffer
+            $0.bufferUntil = Date().addingTimeInterval(TimeInterval(seconds))
+        }
         Log.write("📷 開始掃描，緩衝 \(seconds)s")
         Task {
             await AlarmController.scheduleSequence(startIn: TimeInterval(seconds), reason: "掃描緩衝 \(seconds)s 到了")
@@ -440,9 +513,10 @@ final class AppModel {
     /// 關掉相機（或 NFC 失敗）卻沒驗證成功 → 幾秒後恢復響鈴
     func scannerDismissed() {
         let latest = Store.load()
-        // 只有響鈴後開過緩衝（phase == .buffer）才需要恢復響鈴；
+        // 只有響鈴後的掃描（緩衝中，或緩衝已到期）才需要恢復響鈴；
         // 時間到之前的掃描沒動過排程，原本的鬧鐘照常會響
-        guard latest.phase == .buffer else {
+        let due = latest.alarmDate.map { $0 <= Date() } ?? false
+        guard latest.phase == .buffer || (latest.phase == .armed && due) else {
             if latest.phase == .armed { Log.write("📷 提前掃描沒成功，鬧鐘維持原本時間") }
             return
         }
@@ -455,6 +529,7 @@ final class AppModel {
     }
 
     private func verifySuccess(source: String) {
+        state = Store.load()
         guard state.phase.missionPending else {
             Log.write("✅ \(source) 正確（目前未上膛，只是測試）")
             return
@@ -512,6 +587,7 @@ final class AppModel {
     // MARK: QR
 
     func generateQRToken() {
+        guard !locked else { return }
         let token = "WAKEUP-" + UUID().uuidString
         state = Store.update { $0.qrToken = token }
         Log.write("🔳 產生新的 QR Code")
@@ -541,6 +617,7 @@ final class AppModel {
 
     func startScan(register: Bool = false) {
         registerMode = register
+        nfcCancelledByUser = false
         scanning = true
         scanStartedAt = Date()
         scanner.scan { result in
@@ -644,6 +721,7 @@ final class AppModel {
     }
 
     func removeTag(_ uid: String) {
+        guard !locked else { return }
         state = Store.update { $0.nfcWhitelist.removeAll { $0 == uid } }
     }
 }
